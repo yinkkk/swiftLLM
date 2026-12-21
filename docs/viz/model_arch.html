@@ -1,0 +1,503 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  swiftLLM 模型架构对照页。直接用浏览器打开即可。
+  更新方式：表格数据改 <script> 里的 ROWS / MODELS；右侧的图改 PANELS 里对应模型的函数。
+  通用画图函数：flow()（数据流）、dimbar()（维度条）、qwen35Strip() / gemmaStrip()（层排布）、masks()。
+-->
+<title>swiftLLM 模型架构</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600&display=swap">
+<style>
+:root{
+  --ground:#F3F5F3; --surface:#FFFFFF; --surface2:#EAEEEB; --ink:#1B2220; --muted:#5D6763; --line:#D5DBD7;
+  --diff:#FFF3D6; --diff-ink:#6E4B00;
+  --attn:#0E7471; --attn-bg:#DAF0EE;
+  --lin:#A9650A; --lin-bg:#FBEACB;
+  --mlp:#A3412C; --mlp-bg:#F6DFD8;
+  --norm:#5F6E17; --norm-bg:#EAEFD2;
+  --rope:#3254A3; --rope-bg:#DFE7F7;
+  --state:#7A3C6F; --state-bg:#F0DEEC;
+  --io:#3A4441; --io-bg:#E6EAE8;
+  --off:#D9DEDB;
+  --ok:#1E7A3C; --ok-bg:#DCF1E2; --todo:#7A5B12; --todo-bg:#F5EBCF;
+  --sans:"IBM Plex Sans","Noto Sans SC",system-ui,sans-serif;
+  --cond:"IBM Plex Sans Condensed","Noto Sans SC",system-ui,sans-serif;
+  --mono:"IBM Plex Mono","Noto Sans SC",ui-monospace,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --ground:#121615; --surface:#1A1F1E; --surface2:#232A28; --ink:#E4EAE7; --muted:#9AA5A0; --line:#2F3835;
+    --diff:#3A2F12; --diff-ink:#F2CF7A;
+    --attn:#5CC6C1; --attn-bg:#14322F;
+    --lin:#EBAE52; --lin-bg:#3A2A10;
+    --mlp:#EC8F78; --mlp-bg:#3A1F18;
+    --norm:#BCCB66; --norm-bg:#2A3014;
+    --rope:#8FA9EE; --rope-bg:#1B2542;
+    --state:#DA92CE; --state-bg:#341A31;
+    --io:#C9D2CE; --io-bg:#262E2C;
+    --off:#333C39;
+    --ok:#6FD592; --ok-bg:#163522; --todo:#E8C66C; --todo-bg:#332910;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --ground:#121615; --surface:#1A1F1E; --surface2:#232A28; --ink:#E4EAE7; --muted:#9AA5A0; --line:#2F3835;
+  --diff:#3A2F12; --diff-ink:#F2CF7A;
+  --attn:#5CC6C1; --attn-bg:#14322F;
+  --lin:#EBAE52; --lin-bg:#3A2A10;
+  --mlp:#EC8F78; --mlp-bg:#3A1F18;
+  --norm:#BCCB66; --norm-bg:#2A3014;
+  --rope:#8FA9EE; --rope-bg:#1B2542;
+  --state:#DA92CE; --state-bg:#341A31;
+  --io:#C9D2CE; --io-bg:#262E2C;
+  --off:#333C39;
+  --ok:#6FD592; --ok-bg:#163522; --todo:#E8C66C; --todo-bg:#332910;
+}
+*{box-sizing:border-box}
+body{background:var(--ground);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.55}
+.wrap{max-width:1640px;margin:0 auto;padding-inline:20px;padding-block:22px 40px}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px 32px;margin-bottom:18px}
+h1{font-family:var(--cond);font-weight:600;font-size:26px;letter-spacing:.01em;margin:0;text-wrap:balance}
+.sub{color:var(--muted);font-size:13px;margin-top:4px;max-width:70ch}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:12px;height:12px;border-radius:3px;border:1.5px solid;display:inline-block}
+.sw.attn{background:var(--attn-bg);border-color:var(--attn)} .sw.lin{background:var(--lin-bg);border-color:var(--lin)}
+.sw.mlp{background:var(--mlp-bg);border-color:var(--mlp)} .sw.norm{background:var(--norm-bg);border-color:var(--norm)}
+.sw.rope{background:var(--rope-bg);border-color:var(--rope)} .sw.state{background:var(--state-bg);border-color:var(--state)}
+.sw.diff{background:var(--diff);border-color:var(--diff-ink)}
+
+.layout{display:grid;grid-template-columns:minmax(0,46fr) minmax(0,54fr);gap:20px;align-items:start}
+@media (max-width:1100px){.layout{grid-template-columns:minmax(0,1fr)}}
+
+.tablebox{background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:720px;font-size:12.5px}
+th,td{padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top;text-align:left}
+tbody th{font-weight:500;color:var(--muted);white-space:nowrap;font-size:12px;background:var(--surface);position:sticky;left:0;z-index:1}
+thead th{position:sticky;top:0;background:var(--surface);z-index:2;padding:0;border-bottom:1px solid var(--line)}
+thead th:first-child{z-index:3;left:0}
+.mbtn{all:unset;box-sizing:border-box;display:block;width:100%;padding:9px 9px 8px;cursor:pointer;font-family:var(--cond);font-weight:600;font-size:13.5px;line-height:1.25;border-bottom:3px solid transparent}
+.mbtn small{display:block;font-family:var(--sans);font-weight:400;font-size:11px;color:var(--muted);margin-top:2px}
+.mbtn:hover{background:var(--surface2)}
+.mbtn:focus-visible{outline:2px solid var(--rope);outline-offset:-2px}
+.mbtn[aria-pressed="true"]{border-bottom-color:var(--ink);background:var(--surface2)}
+td.sel{background:color-mix(in srgb,var(--surface2) 55%,transparent)}
+td.d{background:var(--diff);color:var(--diff-ink)}
+td.d.sel{background:color-mix(in srgb,var(--diff) 85%,var(--ink) 6%)}
+td code,.mono{font-family:var(--mono);font-size:11.5px}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;font-weight:500;white-space:nowrap}
+.pill.ok{background:var(--ok-bg);color:var(--ok)} .pill.todo{background:var(--todo-bg);color:var(--todo)}
+.note{font-size:12px;color:var(--muted);margin-top:10px;max-width:80ch}
+
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:18px 20px 22px;position:sticky;top:calc(env(safe-area-inset-top,0px) + 12px);max-height:calc(100vh - 24px);overflow:auto}
+@media (max-width:1100px){.panel{position:static;max-height:none}}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+.tab{all:unset;cursor:pointer;padding:4px 11px;border-radius:999px;border:1px solid var(--line);font-size:12.5px;color:var(--muted)}
+.tab:hover{color:var(--ink)} .tab:focus-visible{outline:2px solid var(--rope)}
+.tab[aria-pressed="true"]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+.panel h2{font-family:var(--cond);font-weight:600;font-size:20px;margin:0 0 2px}
+.panel .lead{color:var(--muted);font-size:13px;margin:0 0 6px;max-width:72ch}
+section.fig{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
+section.fig h3{font-size:14.5px;font-weight:600;margin:0 0 4px}
+section.fig p{margin:4px 0 10px;font-size:13px;color:var(--muted);max-width:72ch}
+.svgbox{overflow-x:auto}
+.svgbox svg{display:block;width:100%;min-width:520px;height:auto}
+.formula{font-family:var(--mono);font-size:12.5px;background:var(--surface2);border-radius:6px;padding:10px 12px;line-height:1.7;white-space:pre;overflow-x:auto}
+.chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.chip{padding:4px 9px;border-radius:5px;border:1.5px solid;font-size:12px;font-family:var(--mono);white-space:nowrap}
+.chip.attn{background:var(--attn-bg);border-color:var(--attn)} .chip.mlp{background:var(--mlp-bg);border-color:var(--mlp)}
+.chip.norm{background:var(--norm-bg);border-color:var(--norm)} .chip.state{background:var(--state-bg);border-color:var(--state)}
+.chip.io{background:var(--io-bg);border-color:var(--io)}
+.arr{color:var(--muted);font-size:12px}
+.empty{padding:28px 0 6px;color:var(--muted);font-size:14px}
+.empty b{color:var(--ink);font-weight:600}
+
+/* svg */
+svg text{font-family:var(--sans)}
+.n rect{stroke-width:1.5}
+.n.attn rect{fill:var(--attn-bg);stroke:var(--attn)} .n.lin rect{fill:var(--lin-bg);stroke:var(--lin)}
+.n.mlp rect{fill:var(--mlp-bg);stroke:var(--mlp)} .n.norm rect{fill:var(--norm-bg);stroke:var(--norm)}
+.n.rope rect{fill:var(--rope-bg);stroke:var(--rope)} .n.state rect{fill:var(--state-bg);stroke:var(--state)}
+.n.io rect{fill:var(--io-bg);stroke:var(--io)}
+.n.dash rect{stroke-dasharray:5 4}
+.nt{font-size:12px;font-weight:600;fill:var(--ink)}
+.ns{font-family:var(--mono)!important;font-size:10.5px;fill:var(--muted)}
+.e{fill:none;stroke:var(--muted);stroke-width:1.4}
+.e.dash{stroke-dasharray:5 4}
+.ah{fill:var(--muted)}
+.c-attn{fill:var(--attn-bg);stroke:var(--attn)} .c-lin{fill:var(--lin-bg);stroke:var(--lin)}
+.c-mlp{fill:var(--mlp-bg);stroke:var(--mlp)} .c-rope{fill:var(--rope);stroke:var(--rope)}
+.c-state{fill:var(--state);stroke:var(--state)} .c-statebg{fill:var(--state-bg);stroke:var(--state)}
+.c-off{fill:var(--off);stroke:none} .c-norm{fill:var(--norm-bg);stroke:var(--norm)}
+.c-t{fill:var(--rope);stroke:none} .c-h{fill:var(--attn);stroke:none} .c-w{fill:var(--lin);stroke:none}
+.lbl{font-size:10.5px;fill:var(--muted)} .lbl-ink{font-size:11px;fill:var(--ink)} .idx{font-family:var(--mono)!important;font-size:8.5px;fill:var(--muted)}
+.tick{stroke:var(--muted);stroke-width:1}
+.brk{fill:none;stroke:var(--muted);stroke-width:1.2}
+@media (prefers-reduced-motion:no-preference){.panel-body{animation:fade .18s ease-out}}
+@keyframes fade{from{opacity:.4}to{opacity:1}}
+</style>
+
+<div class="wrap">
+  <header>
+    <div>
+      <h1>swiftLLM 模型架构</h1>
+      <div class="sub">服务器 <code class="mono">models/</code> 下的 5 个模型（只看文本骨干）。点表头切换模型，右侧是这个模型的注意力结构图；普通 MHA / GQA / MQA 不画。</div>
+    </div>
+    <div class="legend" aria-label="图例">
+      <span><i class="sw attn"></i>注意力</span><span><i class="sw lin"></i>线性注意力 / GDN</span>
+      <span><i class="sw mlp"></i>MLP / 门控</span><span><i class="sw norm"></i>Norm</span>
+      <span><i class="sw rope"></i>位置编码</span><span><i class="sw state"></i>KV / 状态</span>
+      <span><i class="sw diff"></i>表格里：和 swiftLLM 现有 Llama 路径不同</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <div>
+      <div class="tablebox"><table id="tbl"></table></div>
+      <p class="note">资料来源：服务器 <code class="mono">/data/yqj/models/*/config.json</code> 与 transformers 5.27 的建模代码（<code class="mono">modeling_qwen3_vl.py</code>、<code class="mono">modeling_qwen3_5.py</code>、<code class="mono">modeling_gemma4.py</code>），2026-12-21 核对。所有 checkpoint 都是 bf16，swiftLLM 目前写死 fp16。详细缺口见 <code class="mono">docs/plan/adapter_list.md</code>。</p>
+    </div>
+    <aside class="panel" aria-live="polite">
+      <div class="tabs" id="tabs"></div>
+      <div id="panel"></div>
+    </aside>
+  </div>
+</div>
+
+<script>
+// ---------------------------------------------------------------- data
+const MODELS = [
+  {id:"tinyllama", name:"TinyLlama-1.1B", sub:"Llama · 已跑通"},
+  {id:"qwen3vl",   name:"Qwen3-VL-4B",    sub:"Qwen3 + mRoPE"},
+  {id:"minicpmv",  name:"MiniCPM-V-4.5",  sub:"Qwen3-8B 骨干"},
+  {id:"qwen35",    name:"Qwen3.5-4B",     sub:"GDN 混合"},
+  {id:"gemma4",    name:"Gemma-4-E2B",    sub:"滑窗/全局 + KV 共享"},
+];
+// "!" prefix = differs from swiftLLM's current Llama path
+const ROWS = [
+  ["状态", ["@ok已支持，已跑通","@todo未支持","@todo未支持","@todo未支持","@todo未支持"]],
+  ["文本骨干", ["Llama","!Qwen3","!Qwen3-8B","!GatedDeltaNet + 门控全注意力 混合","!Gemma4"]],
+  ["层数", ["22，同构","36，同构","36，同构","!32 = 24 GDN + 8 全注意力（第 3,7,…,31 层）","!35 = 28 滑窗 + 7 全局（第 4,9,…,34 层）"]],
+  ["hidden", ["2048","!2560（非 2 的幂）","4096","!2560（非 2 的幂）","!1536（非 2 的幂）"]],
+  ["Q / KV 头", ["32 / 4","32 / 8","32 / 8","!全注意力 16 / 4；GDN q,k 16 · v 32","8 / 1"]],
+  ["head_dim", ["64","!128（≠ hidden/heads = 80）","128","!256（GDN 128）","!256 滑窗 / 512 全局"]],
+  ["注意力", ["GQA","!GQA + QK-Norm","!GQA + QK-Norm","!门控全注意力 + Gated DeltaNet","!滑窗 512 / 全局交替；后 20 层共享 KV"]],
+  ["Q/K/V Norm", ["—","!q_norm, k_norm（x·w）","!q_norm, k_norm（x·w）","!q_norm, k_norm（x·(1+w)）","!q_norm, k_norm（x·w）+ v_norm（无权重）"]],
+  ["位置编码", ["RoPE θ=1e4，全维","!mRoPE 交错 [24,20,20]，θ=5e6（纯文本 = 1D）","RoPE θ=1e6，全维","!partial RoPE 64/256，θ=1e7，mRoPE [11,11,10]","!滑窗：θ=1e4 全维；全局：proportional θ=1e6"]],
+  ["attn scaling", ["1/√64","1/√128","1/√128","1/√256","!1.0"]],
+  ["MLP", ["SwiGLU 5632","SwiGLU 9728","SwiGLU 12288","SwiGLU 9216","!GELU-tanh 门控 6144；后 20 层 12288"]],
+  ["Norm", ["RMSNorm x·w，pre-norm","RMSNorm x·w","RMSNorm x·w","!zero-centered x·(1+w)","!sandwich：每层 4 个 RMSNorm + layer_scalar"]],
+  ["嵌入 / 输出", ["独立 lm_head","!tied","独立 lm_head","!tied","!tied；嵌入 ×√1536；PLE；softcap 30"]],
+  ["词表", ["32000","151936","151748","248320","262144"]],
+  ["KV / token", ["22 KB","144 KB","144 KB","!32 KB（只有 8 层）","!18 KB（只有 15 层）"]],
+  ["固定 / 有界状态", ["—","—","—","!≈48 MiB / 序列（24 层 × 2 MiB fp32）+ conv ≈1.2 MB","!滑窗层 KV 最多 512 token"]],
+  ["权重前缀", ["model.","!model.language_model.","!llm.model.","!model.language_model.","!model.language_model."]],
+  ["多模态", ["—","图像 / 视频（ViT + DeepStack）","图像 / 视频（SigLIP + Resampler）","图像 / 视频（ViT）","图像 / 视频 / 音频"]],
+];
+
+// ---------------------------------------------------------------- svg helpers
+let SVGID = 0;
+const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+function textW(s, ascii, cjk){ let w=0; for (const ch of String(s)) w += ch.charCodeAt(0) > 0x2E80 ? cjk : ascii; return w; }
+function arrowDefs(id){ return `<defs><marker id="${id}" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path class="ah" d="M0,0 L9,4.5 L0,9 z"/></marker></defs>`; }
+
+// nodes: {id, r(row), x(0..1), t, s, k(kind), dash}; edges: [from, to, {dash}]
+function flow({w=640, rowH=62, nodes, edges}){
+  const mid = "ar" + (++SVGID), top = 10;
+  const box = {};
+  let maxR = 0;
+  for (const n of nodes){
+    const h = n.s ? 40 : 28;
+    const nw = Math.min(w - 16, Math.max(textW(n.t, 6.9, 12.2), n.s ? textW(n.s, 6.4, 10.6) : 0) + 22);
+    let cx = n.x * w; cx = Math.max(nw/2 + 6, Math.min(w - nw/2 - 6, cx));
+    const cy = top + n.r * rowH + 22;
+    box[n.id] = {cx, cy, w:nw, h};
+    maxR = Math.max(maxR, n.r);
+  }
+  const H = top + maxR * rowH + 44 + top;
+  let out = `<svg viewBox="0 0 ${w} ${H}" xmlns="http://www.w3.org/2000/svg" role="img">${arrowDefs(mid)}`;
+  for (const [a, b, o={}] of edges){
+    const s = box[a], t = box[b];
+    const x1 = s.cx + (o.dx1||0), y1 = s.cy + s.h/2, x2 = t.cx + (o.dx2||0), y2 = t.cy - t.h/2 - 2;
+    const my = (y1 + y2) / 2;
+    const d = Math.abs(x1 - x2) < 1 ? `M${x1},${y1} L${x2},${y2}` : `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}`;
+    out += `<path class="e${o.dash?' dash':''}" d="${d}" marker-end="url(#${mid})"/>`;
+  }
+  for (const n of nodes){
+    const b = box[n.id];
+    out += `<g class="n ${n.k||'io'}${n.dash?' dash':''}"><rect x="${b.cx-b.w/2}" y="${b.cy-b.h/2}" width="${b.w}" height="${b.h}" rx="5"/>`;
+    if (n.s){
+      out += `<text class="nt" x="${b.cx}" y="${b.cy-3}" text-anchor="middle">${esc(n.t)}</text><text class="ns" x="${b.cx}" y="${b.cy+12}" text-anchor="middle">${esc(n.s)}</text>`;
+    } else {
+      out += `<text class="nt" x="${b.cx}" y="${b.cy+4}" text-anchor="middle">${esc(n.t)}</text>`;
+    }
+    out += `</g>`;
+  }
+  return out + `</svg>`;
+}
+
+// horizontal bar over `total` dims; ranges: [from, to, cls]
+function dimbar({w=640, total, ranges, ticks, title, note}){
+  const x0 = 14, bw = w - 28, y = 22, h = 20;
+  const sx = v => x0 + v / total * bw;
+  let out = `<svg viewBox="0 0 ${w} 70" xmlns="http://www.w3.org/2000/svg" role="img">`;
+  out += `<text class="lbl-ink" x="${x0}" y="14">${esc(title)}</text>`;
+  out += `<rect class="c-off" x="${x0}" y="${y}" width="${bw}" height="${h}" rx="3"/>`;
+  for (const [a, b, c] of ranges) out += `<rect class="${c}" x="${sx(a)}" y="${y}" width="${sx(b)-sx(a)}" height="${h}"/>`;
+  for (const t of ticks){
+    out += `<line class="tick" x1="${sx(t)}" x2="${sx(t)}" y1="${y+h}" y2="${y+h+5}"/>`;
+    out += `<text class="idx" x="${sx(t)}" y="${y+h+15}" text-anchor="${t===0?'start':t===total?'end':'middle'}">${t}</text>`;
+  }
+  if (note) out += `<text class="lbl" x="${x0+bw}" y="14" text-anchor="end">${esc(note)}</text>`;
+  return out + `</svg>`;
+}
+
+function mroipeBar(){
+  // Qwen3-VL recomposition_frequencies: H at 1,4,…<60; W at 2,5,…<60; T elsewhere (64 freqs)
+  const w = 640, x0 = 14, cw = (w - 28) / 64, y = 22, h = 22;
+  let out = `<svg viewBox="0 0 ${w} 74" xmlns="http://www.w3.org/2000/svg" role="img">`;
+  out += `<text class="lbl-ink" x="${x0}" y="14">64 个频率（head_dim 128 的一半；cos/sin 再 cat 一份铺满 128 维）</text>`;
+  for (let i = 0; i < 64; i++){
+    const c = (i % 3 === 1 && i < 60) ? "c-h" : (i % 3 === 2 && i < 60) ? "c-w" : "c-t";
+    out += `<rect class="${c}" x="${x0 + i*cw + .5}" y="${y}" width="${cw - 1}" height="${h}" rx="1.5"/>`;
+  }
+  for (const t of [0, 30, 60, 64]){
+    const x = x0 + t * cw;
+    out += `<line class="tick" x1="${x}" x2="${x}" y1="${y+h}" y2="${y+h+5}"/><text class="idx" x="${x}" y="${y+h+15}" text-anchor="${t===0?'start':t===64?'end':'middle'}">${t}</text>`;
+  }
+  out += `<g transform="translate(${x0},${y+h+30})"><rect class="c-t" width="10" height="10" y="-9"/><text class="lbl" x="14">T 24</text>`
+       + `<rect class="c-h" x="64" width="10" height="10" y="-9"/><text class="lbl" x="78">H 20</text>`
+       + `<rect class="c-w" x="128" width="10" height="10" y="-9"/><text class="lbl" x="142">W 20</text>`
+       + `<text class="lbl" x="200">前 60 个按 T,H,W 轮转，最后 4 个都归 T</text></g>`;
+  return out.replace('viewBox="0 0 640 74"', 'viewBox="0 0 640 84"') + `</svg>`;
+}
+
+function qgateBar(){
+  const w = 640, x0 = 14, bw = w - 28, y = 22, h = 22, seg = bw / 32;
+  let out = `<svg viewBox="0 0 ${w} 76" xmlns="http://www.w3.org/2000/svg" role="img">`;
+  out += `<text class="lbl-ink" x="${x0}" y="14">q_proj 输出 8192 维 = 16 个头 × [ q 256 | gate 256 ]</text>`;
+  for (let i = 0; i < 32; i++){
+    out += `<rect class="${i%2 ? 'c-mlp' : 'c-attn'}" x="${x0 + i*seg + .5}" y="${y}" width="${seg - 1}" height="${h}" rx="2"/>`;
+    if (i % 2 === 0) out += `<text class="idx" x="${x0 + (i+1)*seg}" y="${y+h+12}" text-anchor="middle">h${i/2}</text>`;
+  }
+  out += `<text class="lbl" x="${x0}" y="${y+h+28}">view(T, 16, 512) 后在最后一维 chunk(2)：交错排布，不是前一半 q、后一半 gate</text>`;
+  return out + `</svg>`;
+}
+
+function qwen35Strip(){
+  const w = 640, x0 = 10, n = 32, cw = (w - 20) / n, y = 18, h = 30;
+  let out = `<svg viewBox="0 0 ${w} 74" xmlns="http://www.w3.org/2000/svg" role="img">`;
+  out += `<text class="lbl" x="${x0}" y="11">层 0 → 31</text>`;
+  for (let i = 0; i < n; i++){
+    const full = i % 4 === 3;
+    out += `<rect class="${full ? 'c-attn' : 'c-lin'}" x="${x0 + i*cw + 1}" y="${y}" width="${cw - 2}" height="${h}" rx="3" stroke-width="1.3"/>`;
+    out += `<text class="idx" x="${x0 + i*cw + cw/2}" y="${y+h+12}" text-anchor="middle">${i}</text>`;
+  }
+  out += `<g transform="translate(${x0},${y+h+30})"><rect class="c-lin" width="10" height="10" y="-9" stroke-width="1.3"/><text class="lbl" x="14">GatedDeltaNet ×24：每序列固定大小状态，不用 paged KV</text>`
+       + `<rect class="c-attn" x="330" width="10" height="10" y="-9" stroke-width="1.3"/><text class="lbl" x="344">门控全注意力 ×8：只有这 8 层要 KV cache</text></g>`;
+  return out.replace('viewBox="0 0 640 74"', 'viewBox="0 0 640 84"') + `</svg>`;
+}
+
+function gemmaStrip(){
+  const w = 640, x0 = 10, n = 35, cw = (w - 20) / n, y = 30, h = 30;
+  const isG = i => i % 5 === 4;
+  const X = i => x0 + i * cw;
+  let out = `<svg viewBox="0 0 ${w} 190" xmlns="http://www.w3.org/2000/svg" role="img">`;
+  // brackets
+  out += `<path class="brk" d="M${X(0)+2},22 L${X(0)+2},16 L${X(15)-2},16 L${X(15)-2},22"/><text class="lbl" x="${(X(0)+X(15))/2}" y="11" text-anchor="middle">层 0–14：自己算 K/V</text>`;
+  out += `<path class="brk" d="M${X(15)+2},22 L${X(15)+2},16 L${X(35)-2},16 L${X(35)-2},22"/><text class="lbl" x="${(X(15)+X(35))/2}" y="11" text-anchor="middle">层 15–34：只算 Q，复用 K/V</text>`;
+  for (let i = 0; i < n; i++){
+    const src = i === 13 || i === 14;
+    out += `<rect class="${isG(i) ? 'c-attn' : 'c-rope'}" x="${X(i) + 1}" y="${y}" width="${cw - 2}" height="${h}" rx="3" style="${isG(i)?'':'fill:var(--rope-bg)'}" stroke-width="${src ? 3 : 1.3}"/>`;
+    out += `<text class="idx" x="${X(i) + cw/2}" y="${y+h+12}" text-anchor="middle">${i}</text>`;
+    // KV row
+    const ky = y + h + 22;
+    if (i < 15){
+      out += `<rect class="c-state" x="${X(i) + cw*0.22}" y="${ky}" width="${cw*0.56}" height="12" rx="2"/>`;
+    } else {
+      out += `<rect class="c-statebg" x="${X(i) + cw*0.22}" y="${ky}" width="${cw*0.56}" height="12" rx="2" stroke-dasharray="2 2"/>`;
+      out += `<text class="idx" x="${X(i) + cw/2}" y="${ky + 24}" text-anchor="middle">${isG(i) ? 14 : 13}</text>`;
+    }
+  }
+  const ky = y + h + 22;
+  out += `<text class="lbl" x="${X(13)+cw}" y="${ky+38}" text-anchor="middle">↑ 加粗框：KV 源（13 滑窗、14 全局）</text>`;
+  // MLP width row
+  const my = ky + 50;
+  out += `<rect class="c-mlp" x="${X(0)+1}" y="${my}" width="${X(15)-X(0)-2}" height="14" rx="3" stroke-width="1.2"/><text class="lbl-ink" x="${(X(0)+X(15))/2}" y="${my+11}" text-anchor="middle" style="font-size:10px">MLP 6144</text>`;
+  out += `<rect class="c-mlp" x="${X(15)+1}" y="${my}" width="${X(35)-X(15)-2}" height="14" rx="3" stroke-width="2.2"/><text class="lbl-ink" x="${(X(15)+X(35))/2}" y="${my+11}" text-anchor="middle" style="font-size:10px">MLP 12288（double-wide）</text>`;
+  out += `<g transform="translate(${x0},${my+36})"><rect class="c-rope" width="10" height="10" y="-9" style="fill:var(--rope-bg)" stroke-width="1.3"/><text class="lbl" x="14">滑窗 512，head_dim 256</text>`
+       + `<rect class="c-attn" x="150" width="10" height="10" y="-9" stroke-width="1.3"/><text class="lbl" x="164">全局，head_dim 512</text>`
+       + `<rect class="c-state" x="290" width="10" height="10" y="-9"/><text class="lbl" x="304">自己存 KV</text>`
+       + `<rect class="c-statebg" x="370" width="10" height="10" y="-9" stroke-dasharray="2 2"/><text class="lbl" x="384">读第 N 层的 KV</text></g>`;
+  return out + `</svg>`;
+}
+
+function masks(){
+  const N = 18, win = 5, c = 9.5, gap = 70, w = 640;
+  const left = (w - 2*N*c - gap) / 2;
+  let out = `<svg viewBox="0 0 ${w} ${N*c + 52}" xmlns="http://www.w3.org/2000/svg" role="img">`;
+  const grid = (ox, title, ok) => {
+    let s = `<text class="lbl-ink" x="${ox + N*c/2}" y="12" text-anchor="middle">${esc(title)}</text>`;
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++){
+      s += `<rect class="${ok(i,j) ? 'c-attn' : 'c-off'}" x="${ox + j*c + .5}" y="${22 + i*c + .5}" width="${c-1}" height="${c-1}" rx="1" stroke-width="0" style="${ok(i,j)?'fill:var(--attn)':''}"/>`;
+    }
+    return s;
+  };
+  out += grid(left, "全局层：完整因果", (i,j) => j <= i);
+  out += grid(left + N*c + gap, "滑窗层：只看最近 W 个", (i,j) => j <= i && j > i - win);
+  out += `<text class="lbl" x="${w/2}" y="${N*c + 44}" text-anchor="middle">行 = query 位置，列 = key 位置。示意：图里 W=5，实际 W=512</text>`;
+  return out + `</svg>`;
+}
+
+const fig = (title, desc, body) => `<section class="fig"><h3>${title}</h3>${desc ? `<p>${desc}</p>` : ''}<div class="svgbox">${body}</div></section>`;
+const figHTML = (title, desc, html) => `<section class="fig"><h3>${title}</h3>${desc ? `<p>${desc}</p>` : ''}${html}</section>`;
+
+// ---------------------------------------------------------------- per-model panels
+function qk_norm_flow(o){
+  return flow({nodes:[
+    {id:"x", r:0, x:.5, t:`hidden [T, ${o.h}]`},
+    {id:"q", r:1, x:.2, t:"q_proj", s:o.q, k:"attn"},
+    {id:"k", r:1, x:.5, t:"k_proj", s:o.k, k:"attn"},
+    {id:"v", r:1, x:.8, t:"v_proj", s:o.v, k:"attn"},
+    {id:"qn", r:2, x:.2, t:"q_norm", s:"RMSNorm(128)，每个头", k:"norm"},
+    {id:"kn", r:2, x:.5, t:"k_norm", s:"RMSNorm(128)，每个头", k:"norm"},
+    {id:"rope", r:3, x:.35, t:o.rope, s:o.ropeS, k:"rope"},
+    {id:"a", r:4, x:.55, t:"GQA attention", s:"32 Q / 8 KV · scale 1/√128", k:"attn"},
+    {id:"o", r:5, x:.55, t:"o_proj", s:o.o, k:"attn"},
+  ], edges:[["x","q"],["x","k"],["x","v"],["q","qn"],["k","kn"],["qn","rope"],["kn","rope"],["rope","a"],["v","a"],["a","o"]]});
+}
+
+const PANELS = {
+  tinyllama: () => `
+    <h2>TinyLlama-1.1B-Chat</h2>
+    <p class="lead">swiftLLM 现有的 Llama 路径，已经能跑。22 层同构，GQA 32 Q / 4 KV，head_dim 64。</p>
+    <div class="empty"><b>标准 GQA，不画。</b> 它是其它四个模型的对照基线：表格里着色的格子，就是相对它要改的地方。</div>
+    ${figHTML("swiftLLM 里一层的计算", "", `<div class="formula">x, r = fused_add_rmsnorm(x, r, w_attn)
+q, k, v = x@Wq, x@Wk, x@Wv
+q, k   = rope(q, k)                 # 全维 rotate_half
+store_kvcache(k, v)
+o = flash_attn_varlen(...)  (prefill) / paged_attention(...)  (decode)
+x, r = fused_add_rmsnorm(o@Wo, r, w_ffn)
+x = (silu(x@Wg) * (x@Wu)) @ Wd</div>`)}`,
+
+  qwen3vl: () => `
+    <h2>Qwen3-VL-4B-Instruct</h2>
+    <p class="lead">文本部分 = Qwen3 + mRoPE。和 Llama 的差别集中在注意力的两处：投影之后多一个每头 RMSNorm（QK-Norm），位置编码换成交错式 mRoPE。</p>
+    ${fig("注意力：GQA + QK-Norm", "q/k 在投影之后、RoPE 之前，按每个头（128 维）各做一次 RMSNorm。head_dim 固定 128，所以 q_proj 是 2560→4096，不是方阵。", qk_norm_flow({h:2560, q:"2560→4096 (32×128)", k:"2560→1024 (8×128)", v:"2560→1024 (8×128)", o:"4096→2560", rope:"mRoPE（交错）", ropeS:"θ=5e6 · section [24,20,20]"}))}
+    ${fig("mRoPE：64 个频率怎么分给 T / H / W", "每个 token 有三维位置 (T, H, W)，不同频率用不同维度的位置。纯文本时 T=H=W，三组位置相同，就退化成普通 1D RoPE，所以 baseline 不用改 rotary kernel；图像 token 才需要真正的三维位置。", mroipeBar())}`,
+
+  minicpmv: () => `
+    <h2>MiniCPM-V-4.5</h2>
+    <p class="lead">文本部分 = Qwen3-8B。注意力和 Qwen3-VL 相同（GQA + QK-Norm），但位置编码是普通 1D RoPE（θ=1e6），lm_head 独立不 tie。</p>
+    ${fig("注意力：GQA + QK-Norm", "hidden 4096 / 32 头 = 128，head_dim 恰好等于 hidden/heads，所以 q_proj 是方阵；要改的只有 QK-Norm 和权重前缀 <code class='mono'>llm.model.</code>。", qk_norm_flow({h:4096, q:"4096→4096 (32×128)", k:"4096→1024 (8×128)", v:"4096→1024 (8×128)", o:"4096→4096", rope:"RoPE（1D）", ropeS:"θ=1e6 · 全维"}))}`,
+
+  qwen35: () => `
+    <h2>Qwen3.5-4B</h2>
+    <p class="lead">混合架构：每 4 层里 3 层 Gated DeltaNet（线性注意力，固定大小状态）+ 1 层门控全注意力。所有 RMSNorm（GDN 输出那个除外）都是 zero-centered：<code class="mono">x_norm·(1+w)</code>。</p>
+    ${fig("层排布", "", qwen35Strip())}
+    ${fig("门控全注意力（8 层）", "比 Qwen3 多两处：q_proj 同时产出每个头的 gate，注意力输出逐元素乘 sigmoid(gate) 后再进 o_proj；RoPE 只转前 64 维。", flow({rowH:60, nodes:[
+      {id:"x", r:0, x:.5, t:"hidden [T, 2560]"},
+      {id:"qp", r:1, x:.22, t:"q_proj", s:"2560→8192 = 16×[q|gate]", k:"attn"},
+      {id:"k", r:1, x:.56, t:"k_proj", s:"2560→1024 (4×256)", k:"attn"},
+      {id:"v", r:1, x:.84, t:"v_proj", s:"2560→1024 (4×256)", k:"attn"},
+      {id:"g", r:2, x:.07, t:"gate", s:"[T, 16×256]", k:"mlp"},
+      {id:"qn", r:2, x:.3, t:"q_norm", s:"(1+w) · 256", k:"norm"},
+      {id:"kn", r:2, x:.56, t:"k_norm", s:"(1+w) · 256", k:"norm"},
+      {id:"rope", r:3, x:.43, t:"partial RoPE", s:"前 64 维 · θ=1e7", k:"rope"},
+      {id:"a", r:4, x:.62, t:"GQA attention", s:"16 Q / 4 KV · 1/√256", k:"attn"},
+      {id:"m", r:5, x:.4, t:"o × sigmoid(gate)", s:"逐元素", k:"mlp"},
+      {id:"o", r:6, x:.4, t:"o_proj", s:"4096→2560", k:"attn"},
+    ], edges:[["x","qp"],["x","k"],["x","v"],["qp","g"],["qp","qn"],["k","kn"],["qn","rope"],["kn","rope"],["rope","a"],["v","a"],["a","m"],["g","m"],["m","o"]]}))}
+    ${figHTML("q 和 gate 的排布", "", `<div class="svgbox">${qgateBar()}</div>`)}
+    ${figHTML("partial RoPE 转哪些维", "", `<div class="svgbox">${dimbar({total:256, ranges:[[0,64,"c-rope"]], ticks:[0,64,256], title:"每个头 256 维：只有前 64 维旋转（rotate_half 配对 i ↔ i+32），其余原样", note:"mRoPE [11,11,10]，纯文本 = 1D"})}</div>`)}
+    ${fig("Gated DeltaNet（24 层）", "没有 KV cache：每个头维护一个 128×128 的状态矩阵，逐 token 更新。prefill 用 chunk 形式（HF 实现 chunk=64），decode 是单步递推。", flow({rowH:60, nodes:[
+      {id:"x", r:0, x:.5, t:"hidden [T, 2560]"},
+      {id:"qkv", r:1, x:.25, t:"in_proj_qkv", s:"2560→8192", k:"lin"},
+      {id:"z", r:1, x:.58, t:"in_proj_z", s:"2560→4096", k:"lin"},
+      {id:"ab", r:1, x:.86, t:"in_proj_a / b", s:"2560→32 各一", k:"lin"},
+      {id:"conv", r:2, x:.25, t:"causal conv1d + SiLU", s:"k=4 · 8192 通道 · depthwise", k:"lin"},
+      {id:"gt", r:2, x:.84, t:"β, g", s:"β=σ(b) · g=−e^A·softplus(a+dt)", k:"mlp"},
+      {id:"sp", r:3, x:.25, t:"split", s:"q 16×128 · k 16×128 · v 32×128", k:"io"},
+      {id:"l2", r:4, x:.25, t:"L2Norm(q, k)", s:"q×1/√128 · q,k 重复到 32 头", k:"norm"},
+      {id:"dr", r:5, x:.52, t:"Gated Delta Rule", s:"S [32, 128, 128] fp32", k:"state"},
+      {id:"ng", r:6, x:.58, t:"RMSNormGated(o, z)", s:"rmsnorm(o)·w·silu(z)", k:"norm"},
+      {id:"o", r:7, x:.58, t:"out_proj", s:"4096→2560", k:"lin"},
+    ], edges:[["x","qkv"],["x","z"],["x","ab"],["qkv","conv"],["ab","gt"],["conv","sp"],["sp","l2"],["l2","dr"],["gt","dr"],["dr","ng"],["z","ng"],["ng","o"]]}))}
+    ${figHTML("每个 token 的状态更新", "S 的大小和序列长度无关：一个头 128×128×4 B = 64 KiB，32 头 = 2 MiB / 层，24 层 ≈ 48 MiB / 序列。decode 时还要存每条序列最近 3 步的 conv 输入。", `<div class="formula">S   = S · exp(g_t)                 # 衰减（g_t ≤ 0）
+δ   = β_t · (v_t − Sᵀ k_t)         # 用 k_t 读出旧值，和 v_t 比，β_t 控制写入强度
+S   = S + k_t ⊗ δ                  # 秩 1 写入
+o_t = Sᵀ q_t                       # 用 q_t 读</div>`)}`,
+
+  gemma4: () => `
+    <h2>Gemma-4-E2B-it</h2>
+    <p class="lead">结构差异最多的一个：滑窗 / 全局两种层、两种 head_dim、两套 RoPE；后 20 层不算 K/V，直接读第 13 / 14 层的；每层还有一次 Per-Layer Embedding 注入。8 Q / 1 KV 本身是 MQA。</p>
+    ${fig("层排布与 KV 共享", "", gemmaStrip())}
+    ${fig("注意力", "和 Llama 比：q/k 都有带权重的 RMSNorm，v 还有一个不带权重的 RMSNorm；scaling = 1.0（不除 √d）；共享层（≥15）不跑 k_proj / v_proj，直接用 KV 源层的 cache。", flow({rowH:60, nodes:[
+      {id:"x", r:0, x:.45, t:"input_norm(h)  [T, 1536]", k:"norm"},
+      {id:"q", r:1, x:.2, t:"q_proj", s:"1536→8×d", k:"attn"},
+      {id:"k", r:1, x:.5, t:"k_proj", s:"1536→1×d（层 0–14）", k:"attn"},
+      {id:"v", r:1, x:.8, t:"v_proj", s:"1536→1×d（层 0–14）", k:"attn"},
+      {id:"qn", r:2, x:.2, t:"q_norm", s:"x·w", k:"norm"},
+      {id:"kn", r:2, x:.5, t:"k_norm", s:"x·w", k:"norm"},
+      {id:"vn", r:2, x:.8, t:"v_norm", s:"无权重", k:"norm"},
+      {id:"rope", r:3, x:.35, t:"RoPE", s:"滑窗 θ=1e4 全维 / 全局 proportional", k:"rope"},
+      {id:"sh", r:3, x:.86, t:"共享层：读第 13/14 层 KV", s:"层 15–34 走这条", k:"state", dash:true},
+      {id:"a", r:4, x:.55, t:"MQA attention", s:"8 Q / 1 KV · scaling=1.0 · 滑窗 512", k:"attn"},
+      {id:"o", r:5, x:.55, t:"o_proj", s:"8×d→1536", k:"attn"},
+      {id:"pn", r:6, x:.55, t:"post_attn_norm", s:"然后才加残差", k:"norm"},
+    ], edges:[["x","q"],["x","k"],["x","v"],["q","qn"],["k","kn"],["v","vn"],["qn","rope"],["kn","rope"],["rope","a"],["vn","a"],["sh","a",{dash:true}],["a","o"],["o","pn"]]}) + `<p class="note">d = 256（滑窗层）或 512（全局层）。512 超过 vllm-flash-attn（FA2）支持的 head_dim 上限 256。</p>`)}
+    ${fig("滑窗 vs 全局", "滑窗层的 KV 只要留最近 512 个 token，可以做成环形缓冲；全局层是完整因果，KV 随序列增长。", masks())}
+    ${figHTML("两套 RoPE", "全局层的 proportional RoPE：512 维里只有前 64 个频率非零（分母按 512 算）。rotate_half 把维度 i 和 i+256 配成一对，所以真正被旋转的是 0–63 和 256–319，这和 Qwen3.5 的“前 64 维连续旋转”不是一回事。", `<div class="svgbox">${dimbar({total:256, ranges:[[0,256,"c-rope"]], ticks:[0,128,256], title:"滑窗层 head_dim 256：全部旋转（配对 i ↔ i+128），θ=1e4"})}${dimbar({total:512, ranges:[[0,64,"c-rope"],[256,320,"c-rope"]], ticks:[0,64,256,320,512], title:"全局层 head_dim 512：只有 0–63 与 256–319 旋转（配对 i ↔ i+256），θ=1e6"})}</div>`)}
+    ${figHTML("一层的完整计算：sandwich norm + PLE", "每个子块前后各一个 RMSNorm（x·w，fp32 里算），最后整层乘一个标量。", `
+      <div class="chips">
+        <span class="chip io">h</span><span class="arr">→</span>
+        <span class="chip norm">input_norm</span><span class="arr">→</span><span class="chip attn">attn</span><span class="arr">→</span><span class="chip norm">post_attn_norm</span><span class="arr">→</span><span class="chip io">+ 残差</span><span class="arr">→</span>
+        <span class="chip norm">pre_ffn_norm</span><span class="arr">→</span><span class="chip mlp">gelu_tanh(x@Wg)·(x@Wu) @Wd</span><span class="arr">→</span><span class="chip norm">post_ffn_norm</span><span class="arr">→</span><span class="chip io">+ 残差</span><span class="arr">→</span>
+        <span class="chip mlp">(gelu_tanh(h@W_gate) · ple_i) @W_proj</span><span class="arr">→</span><span class="chip norm">post_ple_norm</span><span class="arr">→</span><span class="chip io">+ 残差</span><span class="arr">→</span>
+        <span class="chip state">× layer_scalar</span>
+      </div>
+      <div class="formula" style="margin-top:12px"># Per-Layer Embedding：每个 token 给每一层准备一个 256 维向量
+proj  = rmsnorm_256( (embeds @ W_plm · 1536^-0.5).reshape(35, 256) )
+ple   = ( proj + table[ids] · √256 ) · 2^-0.5     # table: 262144 × 8960（35×256），约 4.4 GiB
+ple_i = ple[:, i, :]                              # 第 i 层用自己那一份
+logits = 30 · tanh(logits / 30)                   # 输出前 final softcap</div>`)}`,
+};
+
+// ---------------------------------------------------------------- render
+function renderTable(sel){
+  const t = document.getElementById("tbl");
+  let h = `<thead><tr><th></th>` + MODELS.map(m => `<th><button class="mbtn" data-m="${m.id}" aria-pressed="${m.id===sel}">${esc(m.name)}<small>${esc(m.sub)}</small></button></th>`).join("") + `</tr></thead><tbody>`;
+  for (const [label, vals] of ROWS){
+    h += `<tr><th scope="row">${esc(label)}</th>`;
+    vals.forEach((v, i) => {
+      const s = MODELS[i].id === sel ? " sel" : "";
+      if (v.startsWith("@ok")) h += `<td class="${s}"><span class="pill ok">${esc(v.slice(3))}</span></td>`;
+      else if (v.startsWith("@todo")) h += `<td class="${s}"><span class="pill todo">${esc(v.slice(5))}</span></td>`;
+      else if (v.startsWith("!")) h += `<td class="d${s}">${esc(v.slice(1))}</td>`;
+      else h += `<td class="${s}">${esc(v)}</td>`;
+    });
+    h += `</tr>`;
+  }
+  t.innerHTML = h + `</tbody>`;
+  t.querySelectorAll(".mbtn").forEach(b => b.addEventListener("click", () => select(b.dataset.m)));
+}
+function renderTabs(sel){
+  const el = document.getElementById("tabs");
+  el.innerHTML = MODELS.map(m => `<button class="tab" data-m="${m.id}" aria-pressed="${m.id===sel}">${esc(m.name)}</button>`).join("");
+  el.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => select(b.dataset.m)));
+}
+function select(id){
+  if (!PANELS[id]) id = "qwen35";
+  renderTable(id); renderTabs(id);
+  const p = document.getElementById("panel");
+  p.innerHTML = `<div class="panel-body">${PANELS[id]()}</div>`;
+  p.closest(".panel").scrollTop = 0;
+  try { localStorage.setItem("arch-model", id); } catch (e) {}
+  try { if (location.hash.slice(1) !== id) history.replaceState(null, "", "#" + id); } catch (e) {}
+}
+let start = location.hash.slice(1);
+if (!PANELS[start]) { try { start = localStorage.getItem("arch-model") || ""; } catch (e) { start = ""; } }
+select(PANELS[start] ? start : "qwen35");
+</script>

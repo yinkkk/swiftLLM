@@ -144,6 +144,7 @@ AI 负责实现，并主动帮用户把问题想深；做什么、按什么顺�
 ```
 docs/STATUS.md              当前阶段、进行中的任务、待办（用户维护，AI 只在 /wrap 时经用户确认后更新）
 docs/plan/                  开发计划、模型和 kernel 清单
+docs/viz/                   可视化页面（HTML，浏览器直接打开）；model_arch.html 是模型架构对照，适配新模型时同步更新
 docs/design/NNN-*.md        设计笔记（阶段二按需写，用户写）
 experiments/YYYY-MM-DD-*.md 实验卡（引用 bench/results/ 里的数据）
 bench/perf.py               性能测量脚本（核心 + 每类模型一个适配器）

@@ -6,6 +6,10 @@
 1. **PyTorch 计时**：每个配置重复测很多次，剔除极端值后，从剩下的样本中**挑一次真实测量**作为代表样例。
 2. **nsys**：只看这次代表样例的时间线和 kernel 分布。
 
+有两种模式：
+- **扫参**（默认）：在一组 batch 和长度上单独测 prefill 和 decode，看规模变化时的趋势（第 1–3 节）。
+- **整次生成**（`--generate`）：真跑一次 prefill，接着连续 decode T 步，看一次完整推理（第 4 节）。
+
 脚本是 `bench/perf.py`。核心流程不随模型变化，每类模型写一个适配器（`Adapter` 子类，注册进 `ADAPTERS`）。
 
 ---
@@ -20,8 +24,8 @@
 | `--prefill-lens` | `128,512,1024,2048` | prompt 长度；超过 `max_position_embeddings` 的值自动跳过 |
 | `--decode-ctx` | `512,2048` | decode 时每条序列已有的上下文长度 |
 | `--decode-bs` | `1,4,16,64,128` | decode 的 batch；超过 `max_seqs_in_block_table` 或 KV block 不够时自动跳过 |
-| `--warmup` | `5` | 每个配置的 warmup 次数 |
-| `--iters` | `30` | 每个配置的测量次数 |
+| `--warmup` | `5` | 每个配置的 warmup 次数（`--generate` 下默认 2 次完整生成） |
+| `--iters` | `30` | 每个配置的测量次数（`--generate` 下默认 10 次完整生成） |
 | `--gpu-mem` | `0.5` | `gpu_mem_utilization`，不占满整张卡 |
 
 - 直接调用 `model.forward`（数据面），不经过 `Engine`，以免把调度和分词的开销算进来。
@@ -92,7 +96,42 @@ nsys stats --report cuda_gpu_kern_sum,nvtx_gpu_proj_sum \
 
 nsys 运行时会有额外的跟踪开销，所以第 2 节的计时表以不开 nsys 的那次运行为准，nsys 只用来拆解时间花在哪里。
 
-## 4. 文件放哪里
+## 4. 整次生成（`--generate`）
+
+固定 prompt 长度 L、decode 步数 T、batch B。先 prefill L 个 token，然后连续 decode T 步，每一步都把上一步采样出的 token 喂回去，KV 真实增长。第 i 步 decode（从 1 数）时，序列长度是 L+i。prefill 本身也会采样出一个 token，所以一共生成 T+1 个 token。
+
+```bash
+# 计时：warmup 2 次完整生成，再测 10 次，按整次总耗时选代表样例
+CUDA_VISIBLE_DEVICES=2 <python> bench/perf.py --model-path <模型> --generate            # 默认 base = 1024,256,1
+CUDA_VISIBLE_DEVICES=2 <python> bench/perf.py --model-path <模型> --generate chat 512,128,4
+
+# nsys：warmup 之后只录一次完整生成
+nsys profile -t cuda,nvtx -c cudaProfilerApi --capture-range-end=stop \
+    -o bench/nsys/<名字> <python> bench/perf.py --model-path <模型> --generate --nsys
+```
+
+`--generate` 后面可以跟 `L,T,B`，也可以跟预设名，几个一起写就跑几个。超过 `max_position_embeddings` 的自动跳过。
+
+| 预设 | L, T, B | 场景 |
+|---|---|---|
+| `base` | 1024, 256, 1 | 默认 |
+| `chat` | 128, 512, 1 | 短问长答，decode 占大头 |
+| `rag` | 1536, 128, 1 | 长 prompt 短回答，prefill 占比变大 |
+| `batch16` | 1024, 256, 16 | 多条序列一起 decode |
+
+结果表每个配置一行：总耗时、prefill、decode 合计、decode 每步中位数、首步/末步、decode tokens/s。`.csv` 里有每一次生成的每一步耗时，可以画 decode 耗时随上下文变长的曲线。
+
+NVTX 范围有三层名字，结果 `.md` 里会写好对应的命令：
+
+| 范围 | 内容 |
+|---|---|
+| `<名字>/0` | 整次生成，如 `gen_L1024_T256_bs1/0` |
+| `<名字>_prefill/0` | prefill |
+| `<名字>_decode/<k>` | 第 k 步 decode，k 从 0 数，共 T 步 |
+
+nsys 下每一步的耗时会明显变长（TinyLlama 上 decode 从约 14 ms 涨到约 27 ms），因为每次 kernel launch 都要被跟踪。所以耗时以不开 nsys 的那次为准，nsys 只看时间花在哪里。
+
+## 5. 文件放哪里
 
 ```
 bench/perf.py                              测量脚本
@@ -101,7 +140,7 @@ bench/results/YYYY-MM-DD-<模型>.csv         所有原始样本，方便以后�
 bench/nsys/                                 .nsys-rep 文件，不进 git
 ```
 
-## 5. 不做的事
+## 6. 不做的事
 
 - 不锁频（`nvidia-smi -lgc` 需要 root，而且会影响机器上的其他人）。只记录频率；如果一个配置开始和结束时的 SM 频率差别明显，说明测量期间降过频，这一组要重测。
 - 不对整个程序跑 ncu。只有 nsys 找到热点 kernel 之后，再按 kernel 名过滤，单独测几次 launch。

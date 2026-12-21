@@ -7,6 +7,10 @@
     - 左侧结构图：OVERVIEW 里对应模型的 items
     - 右侧详情：DETAILS 里对应模型、对应模块的条目（kernels 一栏对应 docs/plan/adapter_list.md 的 K/M 编号）
     - 底部对照表：ROWS / MODELS
+    - 性能区：读 bench/baseline/<perf>.json 和 bench/results/<perf>.latest.json（MODELS 里的 perf 字段是文件名），
+      由 bench/perf.py --generate --torch-prof prefill decode [--save-baseline] 生成。
+      fetch 读本地文件需要起服务：在仓库根目录 python -m http.server 8000 --bind 127.0.0.1，
+      再打开 http://localhost:8000/docs/viz/model_arch.html；直接双击打开时只显示架构部分。
   通用画图函数：overview()（左侧结构图）、flow()（数据流）、dimbar()（维度条）、qwen35Strip() / gemmaStrip()（层排布）、masks()。
 -->
 <title>swiftLLM 模型架构</title>
@@ -178,6 +182,46 @@ svg text{font-family:var(--sans)}
 .brk{fill:none;stroke:var(--muted);stroke-width:1.2}
 @media (prefers-reduced-motion:no-preference){.fade{animation:fade .18s ease-out}}
 @keyframes fade{from{opacity:.4}to{opacity:1}}
+
+/* performance */
+.perf{margin-top:18px;padding:16px 18px 18px}
+.perf h2{font-family:var(--cond);font-weight:600;font-size:18px;margin:0}
+.perf .lead{color:var(--muted);font-size:13px;margin:4px 0 0;max-width:110ch}
+.ptools{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin-top:12px}
+.ptools .picker .pick{padding:5px 12px 4px;font-size:13px}
+.ptools label{font-size:12px;color:var(--muted)}
+.warn{margin-top:12px;padding:8px 12px;border-radius:6px;background:var(--bad-bg);color:var(--bad);font-size:12.5px}
+.empty{margin-top:12px;padding:12px 14px;border-radius:6px;background:var(--surface2);font-size:13px;color:var(--muted)}
+.empty code{color:var(--ink)}
+.conds{display:grid;grid-template-columns:auto repeat(2,minmax(0,1fr));gap:2px 16px;margin-top:12px;font-size:12px}
+.conds .k{color:var(--muted)} .conds .h{font-weight:600;font-size:12px}
+.conds .x{color:var(--bad);font-weight:600}
+.steps{margin-top:14px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;align-items:center;font-size:12px}
+.steps .who{color:var(--muted);white-space:nowrap}
+.sbar{display:flex;height:20px;border-radius:4px;overflow:hidden;background:var(--surface2)}
+.sbar i{display:block;height:100%}
+.sbar .g{background:var(--attn)} .sbar .c{background:var(--off)}
+.slab{font-family:var(--mono);font-size:11.5px;color:var(--muted);grid-column:2;margin-top:-3px}
+.ptable{min-width:1100px;font-variant-numeric:tabular-nums}
+.ptable td.n,.ptable th.n{text-align:right;white-space:nowrap;font-family:var(--mono);font-size:12px}
+.ptable tbody tr{cursor:pointer}
+.ptable tbody tr:hover td{background:color-mix(in srgb,var(--surface2) 50%,transparent)}
+.ptable tbody tr.on td{background:color-mix(in srgb,var(--surface2) 90%,transparent)}
+.ptable tr.sum td{font-weight:600;border-top:2px solid var(--line);cursor:default}
+.ptable tr.fw td{color:var(--muted)}
+.mtag{display:inline-block;width:9px;height:9px;border-radius:2px;border:1.5px solid;margin-right:6px;vertical-align:-1px}
+.mtag.attn{background:var(--attn-bg);border-color:var(--attn)} .mtag.mlp{background:var(--mlp-bg);border-color:var(--mlp)}
+.mtag.norm{background:var(--norm-bg);border-color:var(--norm)} .mtag.rope{background:var(--rope-bg);border-color:var(--rope)}
+.mtag.embed{background:var(--emb-bg);border-color:var(--emb)} .mtag.lmhead{background:var(--head-bg);border-color:var(--head)}
+.mtag.fw{background:var(--io-bg);border-color:var(--io)}
+.tb{position:relative;width:120px;height:12px;background:var(--surface2);border-radius:2px}
+.tb i{position:absolute;left:0;top:0;bottom:0;background:var(--attn);border-radius:2px}
+.tb b{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--ink)}
+.eff{font-weight:600} .eff.hi{color:var(--ok)} .eff.mid{color:var(--todo)} .eff.lo{color:var(--bad)}
+.spd.up{color:var(--ok)} .spd.down{color:var(--bad)}
+.pmod{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+.pmod h3{font-size:14px;font-weight:600;margin:0 0 6px}
+.pmod table{min-width:0;font-size:12px}
 </style>
 
 <div class="wrap">
@@ -202,6 +246,8 @@ svg text{font-family:var(--sans)}
     <aside class="card right" id="detail" aria-live="polite"></aside>
   </div>
 
+  <section class="card perf" id="perf" aria-live="polite"></section>
+
   <details class="cmp">
     <summary>五个模型对照表</summary>
     <div class="tablebox"><table id="tbl"></table></div>
@@ -212,7 +258,7 @@ svg text{font-family:var(--sans)}
 <script>
 // ================================================================ models
 const MODELS = [
-  {id:"tinyllama", name:"TinyLlama-1.1B", sub:"Llama · 已跑通"},
+  {id:"tinyllama", name:"TinyLlama-1.1B", sub:"Llama · 已跑通", perf:"TinyLlama-1.1B-Chat-v1.0"},
   {id:"qwen3vl",   name:"Qwen3-VL-4B",    sub:"Qwen3 + mRoPE"},
   {id:"minicpmv",  name:"MiniCPM-V-4.5",  sub:"Qwen3-8B 骨干"},
   {id:"qwen35",    name:"Qwen3.5-4B",     sub:"GDN 混合"},
@@ -718,7 +764,7 @@ function renderDetail(){
     for (const [s, name, note] of d.kernels) h += `<span class="st ${s}">${STATUS[s]}</span><span><b>${esc(name)}</b>${note ? ` <span style="color:var(--muted)">— ${esc(note)}</span>` : ""}</span>`;
     h += `</div>`;
   }
-  h += d.body + `</div>`;
+  h += d.body + perfForModule() + `</div>`;
   const el = document.getElementById("detail");
   el.innerHTML = h;
   el.scrollTop = 0;
@@ -740,6 +786,153 @@ function renderTable(){
   }
   t.innerHTML = h + `</tbody>`;
 }
+// ================================================================ performance
+// Per model: {baseline, latest} loaded from bench/ (see header comment). null = not loaded / missing.
+const PERF = {};
+const pstate = {phase:"decode", ceil:"measured"};
+const MOD_NAME = {embed:"Embedding", norm:"Norm / 残差", attn:"注意力", rope:"RoPE", mlp:"MLP", lmhead:"LM head", fw:"框架"};
+
+async function loadPerf(id){
+  const m = MODELS.find(x => x.id === id);
+  if (!m.perf || PERF[id]) return;
+  const get = async url => { try { const r = await fetch(url, {cache:"no-store"}); return r.ok ? await r.json() : null; } catch (e) { return null; } };
+  const [baseline, latest] = await Promise.all([get(`../../bench/baseline/${m.perf}.json`), get(`../../bench/results/${m.perf}.latest.json`)]);
+  PERF[id] = {baseline, latest, served: location.protocol.startsWith("http")};
+}
+const fmt = (v, d = 1) => v == null || isNaN(v) ? "–" : v >= 1000 ? (v / 1000).toFixed(2) + "k" : v.toFixed(d);
+const pct = v => v == null || !isFinite(v) ? "–" : (v * 100).toFixed(0) + "%";
+const effCls = e => e >= 0.8 ? "hi" : e >= 0.4 ? "mid" : "lo";
+function sameRun(a, b){
+  // Comparable only with the same workload, runtime args and GPU model
+  if (!a || !b) return {ok:true, why:[]};
+  const why = [];
+  if (JSON.stringify(a.args.workload) !== JSON.stringify(b.args.workload)) why.push("负载参数");
+  if (JSON.stringify(a.args.runtime) !== JSON.stringify(b.args.runtime)) why.push("运行参数");
+  if (a.gpu.name !== b.gpu.name) why.push("GPU 型号");
+  return {ok: !why.length, why};
+}
+function phaseWall(r, ph){ return r && (ph === "prefill" ? r.timing.prefill_us : r.timing.decode_step_us); }
+function opMap(r, ph){
+  const o = {};
+  for (const x of (r && r.phases[ph] ? r.phases[ph].ops : [])) o[x.name] = x;
+  return o;
+}
+
+function renderPerf(){
+  const el = document.getElementById("perf");
+  const m = MODELS.find(x => x.id === state.model);
+  let h = `<h2>性能：理论下限 / baseline / 最新</h2>
+    <p class="lead">每个逻辑算子一行。理论下限 = max(FLOPs ÷ 峰值算力, 字节 ÷ 带宽)；GPU 时间是 torch.profiler 记到的 kernel 时长之和（按发射顺序对到算子，见 <code>adapter/attribution.py</code>）；
+    效率 = 理论 ÷ 最新。墙钟来自不开 profiler 的计时；CPU 一栏在 profiler 下测得，会偏大，只看相对大小。点一行，上面的架构图和右侧详情会跳到对应模块。</p>`;
+  const P = PERF[state.model];
+  if (!m.perf){ el.innerHTML = h + `<div class="empty">${esc(m.name)} 还没有接入 swiftLLM，没有性能数据。</div>`; return; }
+  if (!P){ el.innerHTML = h + `<div class="empty">读取中…</div>`; return; }
+  if (!P.served){
+    el.innerHTML = h + `<div class="empty">直接打开文件时浏览器不允许读取 JSON。在服务器仓库根目录运行 <code>python -m http.server 8000 --bind 127.0.0.1</code>，
+      再用 VS Code 内置浏览器打开 <code>http://localhost:8000/docs/viz/model_arch.html</code>。</div>`;
+    return;
+  }
+  const B = P.baseline, L = P.latest;
+  if (!B && !L){
+    el.innerHTML = h + `<div class="empty">还没有数据。在服务器上运行：<br><code>CUDA_VISIBLE_DEVICES=2 /data/yqj/envs/engine/bin/python bench/perf.py --model-path models/${esc(m.perf)} --generate --torch-prof prefill decode --save-baseline</code></div>`;
+    return;
+  }
+  const ph = pstate.phase;
+  const ref = L || B;
+  const cmp = sameRun(B, L);
+  h += `<div class="ptools">
+    <div class="picker" role="group" aria-label="阶段">${["prefill","decode"].map(p => `<button class="pick" data-ph="${p}" aria-pressed="${p===ph}">${p === "prefill" ? "Prefill（整次）" : "Decode（每步平均）"}</button>`).join("")}</div>
+    <label>理论上限</label>
+    <div class="picker" role="group" aria-label="理论上限">${[["measured","本机实测"],["datasheet","纸面峰值"]].map(([k, t]) => `<button class="pick" data-ceil="${k}" aria-pressed="${k===pstate.ceil}">${t}</button>`).join("")}</div>
+  </div>`;
+  if (!cmp.ok) h += `<div class="warn">baseline 和最新数据的${cmp.why.join("、")}不同，不计算相对 baseline 的变化。</div>`;
+
+  // conditions
+  const cond = r => r ? [
+    r.date.replace("T", " "), r.commit, `${r.gpu.name.replace("NVIDIA GeForce ", "")} #${r.gpu.physical}`,
+    `${r.gpu.sm_mhz.join(" → ")} MHz`,
+    `L${r.args.workload.prompt_len} · T${r.args.workload.gen_len} · bs${r.args.workload.batch}`,
+    `${r.args.runtime.dtype} / KV ${r.args.runtime.kv_dtype} / block ${r.args.runtime.block_size}`,
+  ] : Array(6).fill("–");
+  const cb = cond(B), cl = cond(L), keys = ["时间", "commit", "GPU", "SM 频率", "负载", "运行参数"];
+  h += `<div class="conds"><span></span><span class="h">baseline</span><span class="h">最新</span>`;
+  keys.forEach((k, i) => { const x = B && L && cb[i] !== cl[i] && i >= 4 ? " x" : ""; h += `<span class="k">${k}</span><span class="${x}">${esc(cb[i])}</span><span class="${x}">${esc(cl[i])}</span>`; });
+  h += `</div>`;
+
+  // wall vs GPU busy
+  const maxWall = Math.max(phaseWall(B, ph) || 0, phaseWall(L, ph) || 0);
+  h += `<div class="steps">`;
+  for (const [who, r] of [["baseline", B], ["最新", L]]){
+    if (!r || !r.phases[ph]) continue;
+    const wall = phaseWall(r, ph), busy = r.phases[ph].gpu_busy_us;
+    h += `<span class="who">${who}</span><div class="sbar" title="墙钟 ${fmt(wall)} µs"><i class="g" style="width:${busy / maxWall * 100}%"></i><i class="c" style="width:${Math.max(wall - busy, 0) / maxWall * 100}%"></i></div>
+      <span class="slab">墙钟 ${fmt(wall)} µs · GPU 忙 ${fmt(busy)} µs（${pct(busy / wall)}）· GPU 空闲 ${fmt(wall - busy)} µs${r.phases[ph].aligned_steps < r.phases[ph].steps ? ` · 对齐 ${r.phases[ph].aligned_steps}/${r.phases[ph].steps} 步` : ""}</span>`;
+  }
+  h += `</div>`;
+
+  // op table
+  const bo = opMap(B, ph), lo = opMap(L, ph);
+  const names = (ref.phases[ph] ? ref.phases[ph].ops : []).map(x => x.name);
+  const maxGpu = Math.max(1, ...names.map(n => Math.max((bo[n]||{}).gpu_us || 0, (lo[n]||{}).gpu_us || 0, ((ref === L ? lo : bo)[n]).theory[pstate.ceil] || 0)));
+  h += `<div class="tablebox"><table class="ptable"><thead><tr>
+    <th>算子</th><th class="n">层</th><th>瓶颈</th><th class="n">算术强度</th><th class="n">理论 µs</th>
+    <th class="n">baseline µs</th><th class="n">最新 µs</th><th>最新 vs 理论</th><th class="n">效率</th><th class="n">相对 baseline</th><th class="n">CPU µs</th><th>kernel</th></tr></thead><tbody>`;
+  const tot = {th:0, b:0, l:0, cpu:0};
+  for (const n of names){
+    const r = (ref === L ? lo : bo)[n], b = bo[n], l = lo[n];
+    const th = r.theory[pstate.ceil];
+    const lg = l ? l.gpu_us : null, bg = b ? b.gpu_us : null;
+    tot.th += th || 0; tot.b += bg || 0; tot.l += lg || 0; tot.cpu += l ? l.cpu_us : 0;
+    const eff = lg ? th / lg : null;
+    const spd = cmp.ok && lg && bg ? bg / lg : null;
+    const ks = Object.entries(r.kernels).map(([k, c]) => `${(+c).toFixed(2).replace(/\.?0+$/, "")} × ${k}`).join("\n");
+    h += `<tr data-mod="${r.module}" class="${r.module === state.detail ? "on" : ""}">
+      <td><span class="mtag ${r.module}"></span>${esc(n)}</td><td class="n">${r.layers}</td>
+      <td>${r.bound === "compute" ? "计算" : "搬运"}</td><td class="n">${r.intensity == null ? "–" : r.intensity.toFixed(1)}</td>
+      <td class="n">${fmt(th)}</td><td class="n">${fmt(bg)}</td><td class="n">${fmt(lg)}</td>
+      <td><div class="tb" title="条 = 最新 GPU 时间，竖线 = 理论下限"><i style="width:${(lg || 0) / maxGpu * 100}%"></i><b style="left:${(th || 0) / maxGpu * 100}%"></b></div></td>
+      <td class="n">${eff == null ? "–" : `<span class="eff ${effCls(eff)}">${pct(eff)}</span>`}</td>
+      <td class="n">${spd == null ? "–" : `<span class="spd ${spd >= 1.02 ? "up" : spd <= 0.98 ? "down" : ""}">${spd.toFixed(2)}×</span>`}</td>
+      <td class="n">${fmt(l ? l.cpu_us : null)}</td>
+      <td title="${esc(ks)}" style="color:var(--muted);font-size:11.5px">${Object.keys(r.kernels).length} 种</td></tr>`;
+  }
+  const fw = r => r && r.phases[ph] ? r.phases[ph].framework : null;
+  const fb = fw(B), fl = fw(L);
+  h += `<tr class="fw" data-mod="fw"><td><span class="mtag fw"></span>框架（输入准备、gather、小 torch op）</td><td></td><td></td><td></td><td class="n">–</td>
+    <td class="n">${fmt(fb && fb.gpu_us)}</td><td class="n">${fmt(fl && fl.gpu_us)}</td><td></td><td></td><td></td><td class="n">${fmt(fl && fl.cpu_us)}</td>
+    <td title="${esc(fl ? Object.entries(fl.kernels).map(([k, c]) => `${(+c).toFixed(2)} × ${k}`).join("\n") : "")}" style="color:var(--muted);font-size:11.5px">${fl ? Object.keys(fl.kernels).length + " 种" : ""}</td></tr>`;
+  const sync = L && L.phases[ph] ? L.phases[ph].sync_cpu_us : null;
+  h += `<tr class="sum"><td>合计（不含框架）</td><td></td><td></td><td></td><td class="n">${fmt(tot.th)}</td><td class="n">${fmt(tot.b)}</td><td class="n">${fmt(tot.l)}</td><td></td>
+    <td class="n">${tot.l ? `<span class="eff ${effCls(tot.th / tot.l)}">${pct(tot.th / tot.l)}</span>` : "–"}</td>
+    <td class="n">${cmp.ok && tot.b && tot.l ? (tot.b / tot.l).toFixed(2) + "×" : "–"}</td><td class="n" title="另有等待 GPU / .tolist() ${fmt(sync)} µs">${fmt(tot.cpu)}</td><td></td></tr>`;
+  h += `</tbody></table></div>
+    <p class="note">效率超过 100% 说明实际流量比理论模型少，常见原因是输入还留在 L2（4090 的 L2 有 72 MB）。理论模型的公式在 <code>adapter/llama/cost.py</code>，上限来自 <code>runspec/hardware/</code>。
+    数据：${B ? `baseline <code>bench/baseline/${esc(m.perf)}.json</code>` : "没有 baseline"} · ${L ? `最新 <code>bench/results/${esc(m.perf)}.latest.json</code>` : "没有最新数据"}。</p>`;
+  el.innerHTML = h;
+  el.querySelectorAll("[data-ph]").forEach(b => b.addEventListener("click", () => { pstate.phase = b.dataset.ph; renderPerf(); renderDetail(); }));
+  el.querySelectorAll("[data-ceil]").forEach(b => b.addEventListener("click", () => { pstate.ceil = b.dataset.ceil; renderPerf(); renderDetail(); }));
+  el.querySelectorAll("tbody tr[data-mod]").forEach(tr => tr.addEventListener("click", () => setDetail(tr.dataset.mod)));
+}
+
+// The module's slice of the perf table, appended to the right-hand detail panel
+function perfForModule(){
+  const P = PERF[state.model];
+  if (!P || !(P.latest || P.baseline)) return "";
+  const ph = pstate.phase, ref = P.latest || P.baseline;
+  const rows = (ref.phases[ph] ? ref.phases[ph].ops : []).filter(x => x.module === state.detail);
+  if (!rows.length) return "";
+  const lo = opMap(P.latest, ph), bo = opMap(P.baseline, ph);
+  let h = `<div class="pmod"><h3>性能（${ph === "prefill" ? "prefill 整次" : "decode 每步"}，${pstate.ceil === "measured" ? "本机实测上限" : "纸面峰值"}）</h3>
+    <table><thead><tr><th>算子</th><th class="n">理论 µs</th><th class="n">baseline µs</th><th class="n">最新 µs</th><th class="n">效率</th></tr></thead><tbody>`;
+  for (const r of rows){
+    const th = r.theory[pstate.ceil], l = lo[r.name], b = bo[r.name];
+    const eff = l && l.gpu_us ? th / l.gpu_us : null;
+    h += `<tr><td>${esc(r.name)}</td><td class="n">${fmt(th)}</td><td class="n">${fmt(b && b.gpu_us)}</td><td class="n">${fmt(l && l.gpu_us)}</td>
+      <td class="n">${eff == null ? "–" : `<span class="eff ${effCls(eff)}">${pct(eff)}</span>`}</td></tr>`;
+  }
+  return h + `</tbody></table><p class="note">完整表格在页面下方「性能」一节。</p></div>`;
+}
+
 function save(){
   try { localStorage.setItem("arch-state", JSON.stringify(state)); } catch (e) {}
   try { history.replaceState(null, "", "#" + state.model); } catch (e) {}
@@ -747,11 +940,13 @@ function save(){
 function setModel(id){
   if (!OVERVIEW[id]) return;
   state.model = id; state.detail = DEFAULT_DETAIL[id];
-  renderPicker(); renderOverview(); renderDetail(); renderTable(); save();
+  renderPicker(); renderOverview(); renderDetail(); renderTable(); renderPerf(); save();
+  loadPerf(id).then(() => { if (state.model === id){ renderPerf(); renderDetail(); } });
 }
 function setDetail(key){
   if (!DETAILS[state.model][key]) return;
   state.detail = key; markOverview(); renderDetail(); save();
+  document.querySelectorAll("#perf tbody tr[data-mod]").forEach(tr => tr.classList.toggle("on", tr.dataset.mod === key));
 }
 
 (function init(){
@@ -760,6 +955,8 @@ function setDetail(key){
   const hash = location.hash.slice(1);
   if (OVERVIEW[hash]) { state.model = hash; state.detail = (s && s.model === hash && DETAILS[hash][s.detail]) ? s.detail : DEFAULT_DETAIL[hash]; }
   else if (s && OVERVIEW[s.model] && DETAILS[s.model][s.detail]) { state.model = s.model; state.detail = s.detail; }
-  renderPicker(); renderOverview(); renderDetail(); renderTable();
+  renderPicker(); renderOverview(); renderDetail(); renderTable(); renderPerf();
+  const id = state.model;
+  loadPerf(id).then(() => { if (state.model === id){ renderPerf(); renderDetail(); } });
 })();
 </script>

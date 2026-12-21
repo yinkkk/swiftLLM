@@ -144,7 +144,8 @@ AI 负责实现，并主动帮用户把问题想深；做什么、按什么顺�
 ```
 docs/STATUS.md              当前阶段、进行中的任务、待办（用户维护，AI 只在 /wrap 时经用户确认后更新）
 docs/plan/                  开发计划、模型和 kernel 清单
-docs/viz/                   可视化页面（HTML，浏览器直接打开）；model_arch.html 是模型架构对照，适配新模型时同步更新
+docs/viz/                   可视化页面；model_arch.html 是模型架构对照 + 性能对照，适配新模型时同步更新。
+                            性能部分要读 JSON，需在仓库根目录 python -m http.server 8000 --bind 127.0.0.1 后访问
 docs/design/NNN-*.md        设计笔记（阶段二按需写，用户写）
 experiments/YYYY-MM-DD-*.md 实验卡（引用 bench/results/ 里的数据）
 runspec/args/               推理参数的唯一来源：workload.py（Case / GenCase / 预设）、runtime.py（dtype、KV dtype、block）、

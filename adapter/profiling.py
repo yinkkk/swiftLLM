@@ -3,6 +3,10 @@
 import torch
 from torch.profiler import ProfilerActivity, profile
 
+# record_function name wrapped around each profiled forward step. The profiler also
+# emits it as a GPU-side annotation spanning the step, which is not a kernel.
+STEP = "swiftllm_step"
+
 
 def start_profiler():
     prof = profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=True)
@@ -15,7 +19,7 @@ def kernel_rows(prof, steps: int = 1) -> list[dict]:
     rows = [
         {"name": e.key, "calls": e.count / steps, "us": e.self_device_time_total / steps}
         for e in prof.key_averages()
-        if e.device_type == torch.autograd.DeviceType.CUDA
+        if e.device_type == torch.autograd.DeviceType.CUDA and e.key != STEP
     ]
     return sorted(rows, key=lambda r: -r["us"])
 

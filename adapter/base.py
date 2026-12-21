@@ -1,5 +1,6 @@
 """Adapter interface: one subclass per model family, registered in adapter/__init__.py"""
 
+from adapter.ops import Op
 from runspec.args import Case, GenCase, RuntimeArgs
 
 
@@ -58,3 +59,9 @@ class Adapter:
         """Release the sequences of the generation (not timed)"""
         raise NotImplementedError
 
+    def ops(self, phase: str, lengths: list[int]) -> list[Op]:
+        """
+        Logical ops of one forward step in launch order, with FLOPs and bytes (adapter/ops.py).
+        prefill: lengths are prompt lengths; decode: context lengths including this step's token.
+        """
+        raise NotImplementedError

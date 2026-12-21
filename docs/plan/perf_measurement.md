@@ -142,6 +142,20 @@ CUDA_VISIBLE_DEVICES=2 <python> bench/perf.py --model-path <模型> --generate -
 - profiler 下墙钟时间会变长，但每个 kernel 的时长基本不受影响。墙钟时间仍以计时表为准。
 - 不能和 `--nsys` 同时开，两者都用 CUPTI。
 
+**理论 vs 实测（JSON，给 `docs/viz/model_arch.html` 用）**：开了 `--torch-prof` 时，还会按逻辑算子（q_proj、rmsnorm、attention……）汇总，写成 JSON。
+
+- 每个算子的理论下限 = max(FLOPs ÷ 峰值算力, 字节 ÷ 带宽)。FLOPs 和字节的公式在 `adapter/<家族>/cost.py`，峰值在 `runspec/hardware/`：纸面值来自白皮书，本机实测值由 `runspec/hardware/measure.py` 生成。
+- 实测 kernel 按发射顺序对到算子上（`adapter/attribution.py`），模型代码里不加任何标注。对不上的那一步会单独报告，不参与平均。
+- 每个算子的 CPU 时间 = 它的各次 launch 调用距上一次 launch 调用的间隔之和。这是在 profiler 下测得的，会偏大，只看相对大小。
+- `bench/results/<模型>.latest.json`：每次运行都覆盖，不进 git。
+- `--save-baseline` 另外写 `bench/baseline/<模型>.json`：进 git；已存在时不覆盖，除非加 `--overwrite-baseline`。一次运行里写了多个 spec 时，只保留第一个。
+
+```bash
+CUDA_VISIBLE_DEVICES=2 <python> runspec/hardware/measure.py          # 每张卡测一次上限
+CUDA_VISIBLE_DEVICES=2 <python> bench/perf.py --model-path <模型> --generate --torch-prof prefill decode --save-baseline
+python -m http.server 8000 --bind 127.0.0.1                          # 仓库根目录；然后打开 localhost:8000/docs/viz/model_arch.html
+```
+
 nsys 下每一步的耗时会明显变长（TinyLlama 上 decode 从约 14 ms 涨到约 27 ms），因为每次 kernel launch 都要被跟踪。所以耗时以不开 nsys 的那次为准，nsys 只看时间花在哪里。
 
 ## 5. 文件放哪里

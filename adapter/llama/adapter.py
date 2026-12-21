@@ -3,6 +3,8 @@
 import torch
 
 from adapter.base import Adapter
+from adapter.llama.cost import llama_ops
+from adapter.ops import Op
 from runspec.args import Case, GenCase, RuntimeArgs
 from runspec.args.engine import engine_config
 
@@ -77,3 +79,5 @@ class LlamaAdapter(Adapter):
     def gen_cleanup(self, g: GenCase):
         self.model.free_seqs_resources(self.seq_ids)
 
+    def ops(self, phase: str, lengths: list[int]) -> list[Op]:
+        return llama_ops(self.model_config, self.rt, phase, lengths)

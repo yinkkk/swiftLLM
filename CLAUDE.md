@@ -151,10 +151,11 @@ runspec/args/               推理参数的唯一来源：workload.py（Case / G
                             engine.py（由参数生成 swiftllm.EngineConfig）
 runspec/hardware/           GPU 纸面参数（gpus.py，必须注明出处）、本机实测上限（measured/，measure.py 生成）、roofline
 docs/hardware/              各 GPU 的背景知识笔记
-adapter/                    模型适配层：base.py（Adapter 接口）、<家族>/（每个模型家族一个文件夹）、stats.py、profiling.py、runinfo.py；
-                            bench 和测试脚本共用
+adapter/                    模型适配层：base.py（Adapter 接口）、ops.py（逻辑算子）、attribution.py（kernel 按发射顺序对到算子）、
+                            <家族>/（每个模型家族一个文件夹：adapter.py、cost.py 理论 FLOPs / 字节）、stats.py、profiling.py、runinfo.py
 bench/perf.py               性能测量脚本（只含测量流程和结果输出，模型相关的部分在 adapter/）
-bench/results/              测量结果：.md 表 + .csv 原始样本
+bench/baseline/<模型>.json  模型刚跑通时的 baseline（进 git，写入后不再改）
+bench/results/              测量结果：.md 表 + .csv 原始样本 + <模型>.latest.json（不进 git）
 bench/nsys/                 .nsys-rep（不进 git）
 journal/YYYY-MM-DD.md       每次会话的记录
 templates/                  实验卡、journal 模板

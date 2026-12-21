@@ -27,6 +27,7 @@ Usage:
 
 import argparse
 import csv
+import dataclasses
 import datetime
 import json
 import os
@@ -41,9 +42,11 @@ sys.path.insert(0, REPO_ROOT)   # `python bench/perf.py` only puts bench/ on sys
 
 from adapter import Adapter, adapter_class
 from adapter.runinfo import git_commit, physical_gpu, query_gpu
-from adapter.profiling import gemm_rows, kernel_rows, start_profiler
+from adapter.attribution import align, collect_steps, summarize
+from adapter.profiling import STEP, gemm_rows, kernel_rows, start_profiler
 from adapter.stats import pick_representative, timed
 from runspec.args import GEN_PRESETS, Case, GenCase, RuntimeArgs, parse_gen_spec, sweep_cases
+from runspec.hardware import GPUS, ceilings, load_measured, measured_path
 
 
 # ============================================================================
@@ -131,22 +134,33 @@ def measure_gen(adapter: Adapter, g: GenCase, args) -> dict:
     }
 
 
-def profile_generation(adapter: Adapter, g: GenCase, phases: list[str]) -> dict:
+def profile_generation(adapter: Adapter, g: GenCase, phases: list[str], ceil: dict) -> dict:
     """
     One extra generation with torch.profiler on the chosen phases.
     prefill: the whole prefill step; decode: all gen_len steps, averaged per step.
-    Return {phase: {"kernels": rows, "gemm": rows}}.
+    Each step is wrapped in record_function(STEP) so kernels can be split by step
+    and matched to the adapter's logical ops (adapter/attribution.py).
+    Return {phase: {"kernels": rows, "gemm": rows, "ops": summary}}.
     """
     adapter.gen_prepare(g)
     out, prof = {}, None
     for i in range(g.gen_len + 1):
         if (i == 0 and "prefill" in phases) or (i == 1 and "decode" in phases):
             prof = start_profiler()
-        timed(lambda: adapter.gen_step(g, i))   # synchronize, so every kernel of the step is captured
+        if prof is not None:
+            with torch.profiler.record_function(STEP):
+                timed(lambda: adapter.gen_step(g, i))   # synchronize, so every kernel of the step is captured
+        else:
+            adapter.gen_step(g, i)
         if prof is not None and i in (0, g.gen_len):
             prof.stop()
-            phase, steps = ("prefill", 1) if i == 0 else ("decode", g.gen_len)
-            out[phase] = {"kernels": kernel_rows(prof, steps), "gemm": gemm_rows(prof, steps)}
+            phase, first, steps = ("prefill", 0, 1) if i == 0 else ("decode", 1, g.gen_len)
+            # prefill: prompt lengths; decode step i: context L + i
+            steps_ops = [adapter.ops("prefill", [g.prompt_len] * g.batch)] if phase == "prefill" else \
+                        [adapter.ops("decode", [g.prompt_len + s] * g.batch) for s in range(first, first + steps)]
+            aligned = [align(st, ops) for st, ops in zip(collect_steps(prof), steps_ops)]
+            out[phase] = {"kernels": kernel_rows(prof, steps), "gemm": gemm_rows(prof, steps),
+                          "ops": summarize(steps_ops, aligned, ceil)}
             prof = None
     adapter.gen_cleanup(g)
     return out
@@ -302,6 +316,55 @@ def write_gen_results(results: list[dict], skipped: list[tuple[GenCase, str]], a
     return stem
 
 
+def report_json(r: dict, adapter: Adapter, args, hw: dict) -> dict:
+    """One GenCase's profiled run as the per-model JSON the viz page reads"""
+    g, run = r["gen"], r["runs"][r["rep"]]
+    return {
+        "model": args.tag,
+        "date": datetime.datetime.now().isoformat(timespec="seconds"),
+        "commit": git_commit(),
+        "command": " ".join(shlex.quote(a) for a in sys.argv),
+        "gpu": {"name": torch.cuda.get_device_name(), "physical": physical_gpu(),
+                "sm_mhz": list(r["clock"]), "temp_c": list(r["temp"])},
+        "args": {"workload": dataclasses.asdict(g), "runtime": dataclasses.asdict(adapter.rt)},
+        "hardware": hw,
+        # Wall time from the timed runs (no profiler); per-op numbers from the profiled run
+        "timing": {
+            "warmup": args.warmup, "iters": args.iters, "rep": r["rep"],
+            "prefill_us": run[0] * 1e3,
+            "decode_step_us": statistics.mean(run[1:]) * 1e3 if run[1:] else None,
+            "total_us": sum(run) * 1e3,
+        },
+        "phases": {phase: t["ops"] for phase, t in r["prof"].items()},
+    }
+
+
+def write_json(results: list[dict], adapter: Adapter, args, hw: dict) -> list[str]:
+    """
+    bench/results/<tag>.latest.json: overwritten every run (not in git).
+    bench/baseline/<tag>.json: written once with --save-baseline (in git), never overwritten
+    unless --overwrite-baseline. Only the first --generate spec is kept.
+    """
+    r = next((x for x in results if x.get("prof")), None)
+    if r is None:
+        return []
+    if len(results) > 1:
+        print(f"JSON report keeps the first spec only: {r['gen'].name}")
+    rep = report_json(r, adapter, args, hw)
+    paths = [os.path.join(args.out_dir, f"{args.tag}.latest.json")]
+    if args.save_baseline:
+        path = os.path.join(REPO_ROOT, "bench", "baseline", f"{args.tag}.json")
+        if os.path.exists(path) and not args.overwrite_baseline:
+            print(f"Baseline exists, not overwritten: {path} (use --overwrite-baseline)")
+        else:
+            paths.append(path)
+    for path in paths:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(rep, f, indent=1, ensure_ascii=False)
+    return paths
+
+
 def kernel_tables(r: dict) -> list[str]:
     """Markdown tables for the torch.profiler run of one GenCase"""
     g, run = r["gen"], r["runs"][r["rep"]]
@@ -364,6 +427,9 @@ def parse_args():
     p.add_argument("--torch-prof", nargs="+", choices=["prefill", "decode"], default=None,
                    help="with --generate: after timing, run one more generation under torch.profiler "
                         "and add per-kernel tables for the chosen phases")
+    p.add_argument("--save-baseline", action="store_true",
+                   help="with --torch-prof: also write bench/baseline/<tag>.json (kept in git) if it does not exist")
+    p.add_argument("--overwrite-baseline", action="store_true", help="allow --save-baseline to replace an existing baseline")
     p.add_argument("--nsys", action="store_true", help="add NVTX ranges and cudaProfilerStart/Stop; run under nsys -c cudaProfilerApi")
     p.add_argument("--out-dir", default=os.path.join(REPO_ROOT, "bench", "results"))
     args = p.parse_args()
@@ -377,6 +443,8 @@ def parse_args():
         args.iters = 10 if gen else 30
     if args.torch_prof and not gen:
         p.error("--torch-prof needs --generate")
+    if args.save_baseline and not args.torch_prof:
+        p.error("--save-baseline needs --torch-prof")
     if args.torch_prof and args.nsys:
         p.error("--torch-prof and --nsys both use CUPTI; run them separately")
     if args.iters < 4 and not (gen and args.nsys):
@@ -485,17 +553,41 @@ def main_generate(adapter: Adapter, args):
         torch.cuda.profiler.stop()
 
     # After all timing, so the profiler never overlaps the timed runs
+    json_paths = []
     if args.torch_prof:
+        hw = hardware_info()
         for r in results:
-            r["prof"] = profile_generation(adapter, r["gen"], args.torch_prof)
+            r["prof"] = profile_generation(adapter, r["gen"], args.torch_prof, hw["ceilings"])
             for phase, t in r["prof"].items():
+                o = t["ops"]
                 print(f"{r['gen'].name:24s} torch.profiler {phase}: {len(t['kernels'])} kernels, "
-                      f"{sum(x['us'] for x in t['kernels']) / 1e3:.3f} ms GPU busy" + (" per step" if phase == "decode" else ""))
+                      f"{sum(x['us'] for x in t['kernels']) / 1e3:.3f} ms GPU busy" + (" per step" if phase == "decode" else "") +
+                      f"; ops aligned in {o['aligned_steps']}/{o['steps']} steps" + (f", missing {o['missing']}" if o["missing"] else ""))
+        json_paths = write_json(results, adapter, args, hw)
 
     for g, why in skipped:
         print(f"{g.name:24s} skipped: {why}")
     stem = write_gen_results(results, skipped, adapter, args)
     print(f"Results: {stem}.md, {stem}.csv" + (f", {stem}-kernels.csv" if args.torch_prof else ""))
+    for p in json_paths:
+        print(f"JSON: {p}")
+
+
+def hardware_info() -> dict:
+    """Datasheet spec of this GPU model plus ceilings measured on this card, if any"""
+    name = torch.cuda.get_device_name()
+    spec = GPUS.get(name)
+    if spec is None:
+        sys.exit(f"No datasheet entry for '{name}' in runspec/hardware/gpus.py")
+    measured = load_measured(physical_gpu())
+    if measured is None:
+        print(f"No measured ceilings ({measured_path(physical_gpu())}); theory uses the datasheet only. "
+              f"Run runspec/hardware/measure.py to add them.")
+    return {
+        "spec": dataclasses.asdict(spec),
+        "measured": measured,
+        "ceilings": ceilings(spec, measured),
+    }
 
 
 if __name__ == "__main__":

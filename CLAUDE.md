@@ -25,7 +25,7 @@ AI 负责实现，并主动帮用户把问题想深；做什么、按什么顺�
 - 一个模型的 baseline 达到下面三条才算合格：
   1. **正确性对照**：和 transformers 逐层比对 hidden state 和 logits，贪心解码的输出一致。容差写死在测试里，用注释写明依据。
   2. **能测**：benchmark 和 profiling 各一条命令就能跑起来。
-  3. **有起点**：第一份 profile 数据记进 `experiments/`。
+  3. **有起点**：按 `docs/plan/perf_measurement.md` 测出第一份结果（计时表 + nsys 摘要），放进 `bench/results/`。
 - 没有口头关卡，不要求用户讲清整个系统。
 
 ### 阶段二 · 干中学
@@ -131,7 +131,7 @@ AI 负责实现，并主动帮用户把问题想深；做什么、按什么顺�
 
 - 测试用 pytest，在服务器上跑。每个新 kernel 都要有 torch 参考实现做正确性对照；容差按 dtype 写死，并用注释写明依据。
 - 模型级正确性的标准答案是 transformers 5.27（engine 环境里就有）。
-- 性能数字先 warmup 再测，计时前后各 `torch.cuda.synchronize()` 一次。结果写进 `experiments/`。
+- 性能测量按 `docs/plan/perf_measurement.md`：warmup 之后再测，计时前后各 `torch.cuda.synchronize()` 一次，剔除极端值后报告一次代表样例。脚本是 `bench/perf.py`，原始结果放 `bench/results/`；实验卡放 `experiments/`，引用 `bench/results/` 里的结果。
 - 提交：一个提交只做一件事。以 AI 生成为主的提交加 trailer `Assisted-by: Claude`。
 
 ## 会话协议
@@ -145,7 +145,10 @@ AI 负责实现，并主动帮用户把问题想深；做什么、按什么顺�
 docs/STATUS.md              当前阶段、进行中的任务、待办（用户维护，AI 只在 /wrap 时经用户确认后更新）
 docs/plan/                  开发计划、模型和 kernel 清单
 docs/design/NNN-*.md        设计笔记（阶段二按需写，用户写）
-experiments/YYYY-MM-DD-*.md 实验卡和测量记录
+experiments/YYYY-MM-DD-*.md 实验卡（引用 bench/results/ 里的数据）
+bench/perf.py               性能测量脚本（核心 + 每类模型一个适配器）
+bench/results/              测量结果：.md 表 + .csv 原始样本
+bench/nsys/                 .nsys-rep（不进 git）
 journal/YYYY-MM-DD.md       每次会话的记录
 templates/                  实验卡、journal 模板
 ```

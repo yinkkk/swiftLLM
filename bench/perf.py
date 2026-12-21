@@ -5,11 +5,11 @@ docs/plan/perf_measurement.md.
 The script has two parts:
 - Core (model independent): build cases, warmup, time, drop outliers, pick a
   representative sample, NVTX ranges for nsys, write results.
-- Adapters (one per model family): load the model, tell whether a case can
-  run, run one prefill / decode step, clean up.
+- Adapters (one per model family, in adapter/<family>/): load the model, tell
+  whether a case can run, run one prefill / decode step, clean up.
 
-To support a new model family, subclass `Adapter` and register it in `ADAPTERS`.
-The core should not need to change.
+To support a new model family, add an adapter under adapter/ (see
+adapter/__init__.py). This script should not need to change.
 
 Two modes:
 - Sweep (default): time isolated prefill / decode steps over a grid of
@@ -27,280 +27,27 @@ Usage:
 
 import argparse
 import csv
-import dataclasses
 import datetime
 import json
 import os
 import shlex
 import statistics
-import subprocess
 import sys
-import time
 
 import torch
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO_ROOT)   # `python bench/perf.py` only puts bench/ on sys.path
+
+from adapter import Adapter, adapter_class
+from adapter.cases import Case, GenCase, GEN_PRESETS, sweep_cases, parse_gen_spec
+from adapter.env import git_commit, physical_gpu, query_gpu
+from adapter.stats import pick_representative, timed
 
 
 # ============================================================================
-# Cases
+# Core: running cases
 # ============================================================================
-
-@dataclasses.dataclass(frozen=True)
-class Case:
-    kind: str       # "prefill" or "decode"
-    batch: int
-    length: int     # prefill: prompt length; decode: context length, including the token of this step
-
-    @property
-    def name(self) -> str:
-        if self.kind == "prefill":
-            return f"prefill_bs{self.batch}_L{self.length}"
-        return f"decode_bs{self.batch}_ctx{self.length}"
-
-    @property
-    def num_tokens(self) -> int:
-        """Number of tokens processed by one forward"""
-        return self.batch * self.length if self.kind == "prefill" else self.batch
-
-
-def build_cases(args) -> list[Case]:
-    cases = [Case("prefill", args.prefill_bs, l) for l in args.prefill_lens]
-    cases += [Case("decode", bs, ctx) for ctx in args.decode_ctx for bs in args.decode_bs]
-    return cases
-
-
-@dataclasses.dataclass(frozen=True)
-class GenCase:
-    """One real generation: prefill prompt_len tokens, then gen_len decode steps"""
-    prompt_len: int
-    gen_len: int    # number of decode steps; the prefill already samples one token, so gen_len + 1 new tokens
-    batch: int
-
-    @property
-    def name(self) -> str:
-        return f"gen_L{self.prompt_len}_T{self.gen_len}_bs{self.batch}"
-
-    def sizing_cases(self) -> list[Case]:
-        """The largest prefill and decode steps of this generation, used to size and check the model"""
-        return [Case("prefill", self.batch, self.prompt_len),
-                Case("decode", self.batch, self.prompt_len + self.gen_len)]
-
-
-# Common generation shapes: (prompt_len, gen_len, batch). Pass L,T,B to --generate for anything else.
-GEN_PRESETS = {
-    "base":    (1024, 256, 1),
-    "chat":    (128, 512, 1),     # short prompt, long answer: decode dominates
-    "rag":     (1536, 128, 1),    # long prompt, short answer: prefill weighs more
-    "batch16": (1024, 256, 16),   # batched decode
-}
-
-
-def build_gen_cases(args) -> list[GenCase]:
-    gens = []
-    for spec in args.generate or ["base"]:
-        if spec in GEN_PRESETS:
-            gens.append(GenCase(*GEN_PRESETS[spec]))
-            continue
-        v = int_list(spec)
-        if len(v) != 3:
-            sys.exit(f"--generate: '{spec}' is neither a preset {list(GEN_PRESETS)} nor L,T,B")
-        gens.append(GenCase(*v))
-    return gens
-
-
-# ============================================================================
-# Adapters: the replaceable part, one per model family
-# ============================================================================
-
-class Adapter:
-    """
-    The interface between the core and a model. The core only calls these methods.
-
-    Call order:
-        __init__(args)        read the model config only, no GPU memory yet
-        check(case)           filter by static limits (e.g. max position)
-        load(cases)           load weights and allocate KV cache for the runnable cases
-        check(case)           filter again by runtime limits (e.g. number of KV blocks)
-        sweep:    for each case: prepare -> step x N -> cleanup
-        generate: for each run:  gen_prepare -> gen_step(0..T) -> gen_cleanup
-
-    In generate mode, load() and check() receive GenCase.sizing_cases().
-    """
-
-    def __init__(self, args):
-        self.args = args
-
-    def describe(self) -> dict:
-        """Extra info written to the result header, e.g. dtype"""
-        return {}
-
-    def check(self, case: Case) -> str | None:
-        """Return the reason if the case cannot run, else None"""
-        return None
-
-    def load(self, cases: list[Case]):
-        raise NotImplementedError
-
-    def prepare(self, case: Case):
-        """Build inputs for the case (not timed)"""
-        raise NotImplementedError
-
-    def step(self, case: Case):
-        """Run one forward (this is what gets timed)"""
-        raise NotImplementedError
-
-    def cleanup(self, case: Case):
-        """Release resources taken by the case (not timed)"""
-        raise NotImplementedError
-
-    def gen_prepare(self, g: GenCase):
-        """Build the prompts for one generation (not timed)"""
-        raise NotImplementedError
-
-    def gen_step(self, g: GenCase, i: int):
-        """Step 0 is the prefill; step i >= 1 decodes the token sampled by step i-1 (timed)"""
-        raise NotImplementedError
-
-    def gen_cleanup(self, g: GenCase):
-        """Release the sequences of the generation (not timed)"""
-        raise NotImplementedError
-
-
-class LlamaAdapter(Adapter):
-    BLOCK_SIZE = 16
-
-    def __init__(self, args):
-        super().__init__(args)
-        from swiftllm.model_config import LlamaModelConfig
-        self.model_config = LlamaModelConfig.load_from_model_path(args.model_path)
-        self.model = None
-        self.num_blocks = None
-
-    def describe(self) -> dict:
-        return {
-            "dtype": "fp16",
-            "block_size": self.BLOCK_SIZE,
-            "num_gpu_blocks": self.num_blocks,
-        }
-
-    def _blocks_needed(self, case: Case) -> int:
-        return case.batch * ((case.length + self.BLOCK_SIZE - 1) // self.BLOCK_SIZE)
-
-    def check(self, case: Case) -> str | None:
-        max_pos = self.model_config.max_position_embeddings
-        if case.length > max_pos:
-            return f"length {case.length} > max_position_embeddings {max_pos}"
-        if self.num_blocks is not None and self._blocks_needed(case) > self.num_blocks:
-            return f"needs {self._blocks_needed(case)} KV blocks, only {self.num_blocks} available"
-        return None
-
-    def load(self, cases: list[Case]):
-        import swiftllm
-        max_len = max(c.length for c in cases)
-        max_batch = max(c.batch for c in cases)
-        engine_config = swiftllm.EngineConfig(
-            model_path = self.args.model_path,
-            use_dummy = False,
-
-            block_size = self.BLOCK_SIZE,
-            gpu_mem_utilization = self.args.gpu_mem,
-            num_cpu_blocks = 0,
-            max_seqs_in_block_table = max_batch,
-            max_blocks_per_seq = (max_len + self.BLOCK_SIZE - 1) // self.BLOCK_SIZE,
-
-            # profile_num_blocks() forges a prefill batch of this size to measure peak memory
-            max_batch_size = max_batch,
-            max_tokens_in_batch = max(c.num_tokens for c in cases),
-        )
-        self.model = swiftllm.LlamaModel(engine_config)
-        self.model.load_weights()
-        self.num_blocks = self.model.profile_num_blocks()
-        self.model.init_kvcache_and_swap(self.num_blocks)
-
-    def prepare(self, case: Case):
-        # Token values do not affect timing; use a fixed seed so runs are reproducible
-        gen = torch.Generator().manual_seed(0)
-        self.seq_ids = list(range(case.batch))
-        if case.kind == "prefill":
-            self.input_ids = torch.randint(0, self.model_config.vocab_size, (case.batch, case.length), generator=gen).tolist()
-            self.decoding_seq_lens = []
-        else:
-            # No real prefill needed: forward() allocates blocks for `length` tokens.
-            # The KV content is garbage, but the amount read and written is the same.
-            self.input_ids = torch.randint(0, self.model_config.vocab_size, (case.batch, 1), generator=gen).tolist()
-            self.decoding_seq_lens = [case.length] * case.batch
-
-    def step(self, case: Case):
-        self.model.forward(self.input_ids, self.seq_ids, self.decoding_seq_lens)
-
-    def cleanup(self, case: Case):
-        self.model.free_seqs_resources(self.seq_ids)
-
-    def gen_prepare(self, g: GenCase):
-        gen = torch.Generator().manual_seed(0)
-        self.seq_ids = list(range(g.batch))
-        self.prompt_ids = torch.randint(0, self.model_config.vocab_size, (g.batch, g.prompt_len), generator=gen).tolist()
-        self.last_tokens = None
-
-    def gen_step(self, g: GenCase, i: int):
-        if i == 0:
-            self.last_tokens = self.model.forward(self.prompt_ids, self.seq_ids, [])
-        else:
-            # Step i feeds the token at position prompt_len + i - 1, so the sequence holds prompt_len + i tokens
-            self.last_tokens = self.model.forward(
-                [[t] for t in self.last_tokens], self.seq_ids, [g.prompt_len + i] * g.batch)
-
-    def gen_cleanup(self, g: GenCase):
-        self.model.free_seqs_resources(self.seq_ids)
-
-
-# model_type in config.json -> adapter
-ADAPTERS: dict[str, type[Adapter]] = {
-    "llama": LlamaAdapter,
-}
-
-
-# ============================================================================
-# Core: timing and representative sample
-# ============================================================================
-
-def physical_gpu() -> str:
-    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
-    return visible.split(",")[0].strip() if visible else "0"
-
-
-def query_gpu() -> tuple[str, str]:
-    """(SM MHz, temperature C) of the GPU in use"""
-    out = subprocess.run(
-        ["nvidia-smi", "-i", physical_gpu(), "--query-gpu=clocks.sm,temperature.gpu", "--format=csv,noheader,nounits"],
-        capture_output=True, text=True, check=False,
-    ).stdout.strip()
-    parts = [p.strip() for p in out.split(",")]
-    return (parts[0], parts[1]) if len(parts) == 2 else ("?", "?")
-
-
-def pick_representative(times: list[float]) -> tuple[int, list[int]]:
-    """
-    Drop outliers by the IQR rule, then pick the real sample closest to the
-    median of the remaining ones (ties go to the earlier sample).
-    Return (index of the representative sample, indices of the kept samples).
-    """
-    q1, _, q3 = statistics.quantiles(times, n=4, method="inclusive")
-    lo, hi = q1 - 1.5 * (q3 - q1), q3 + 1.5 * (q3 - q1)
-    kept = [i for i, t in enumerate(times) if lo <= t <= hi]
-    med = statistics.median(times[i] for i in kept)
-    rep = min(kept, key=lambda i: (abs(times[i] - med), i))
-    return rep, kept
-
-
-def timed(fn) -> float:
-    torch.cuda.synchronize()
-    t0 = time.perf_counter()
-    fn()
-    torch.cuda.synchronize()
-    return (time.perf_counter() - t0) * 1e3
-
 
 def timed_step(adapter: Adapter, case: Case) -> float:
     return timed(lambda: adapter.step(case))
@@ -386,13 +133,6 @@ def measure_gen(adapter: Adapter, g: GenCase, args) -> dict:
 # ============================================================================
 # Core: output
 # ============================================================================
-
-def git_commit() -> str:
-    def git(*a):
-        return subprocess.run(["git", "-C", REPO_ROOT, *a], capture_output=True, text=True, check=False).stdout.strip()
-    commit = git("rev-parse", "--short", "HEAD")
-    return commit + ("+dirty" if git("status", "--porcelain", "--untracked-files=no") else "")
-
 
 def output_stem(args) -> str:
     today = datetime.date.today().isoformat()
@@ -571,11 +311,11 @@ def parse_args():
 def main():
     args = parse_args()
 
-    with open(os.path.join(args.model_path, "config.json"), encoding="utf-8") as f:
-        model_type = args.model_type or json.load(f)["model_type"]
-    if model_type not in ADAPTERS:
-        sys.exit(f"No adapter for model_type '{model_type}'. Available: {list(ADAPTERS)}")
-    adapter = ADAPTERS[model_type](args)
+    try:
+        cls = adapter_class(args.model_path, args.model_type)
+    except KeyError as e:
+        sys.exit(e.args[0])
+    adapter = cls(args.model_path, args.gpu_mem)
 
     if args.generate is not None:
         main_generate(adapter, args)
@@ -595,7 +335,7 @@ def main_sweep(adapter: Adapter, args):
                 ok.append(c)
         return ok
 
-    cases = keep_runnable(build_cases(args))
+    cases = keep_runnable(sweep_cases(args.prefill_bs, args.prefill_lens, args.decode_ctx, args.decode_bs))
     if not cases:
         sys.exit("No runnable cases")
     adapter.load(cases)
@@ -637,7 +377,11 @@ def main_generate(adapter: Adapter, args):
                 ok.append(g)
         return ok
 
-    gens = keep_runnable(build_gen_cases(args))
+    try:
+        gens = [parse_gen_spec(s) for s in args.generate or ["base"]]
+    except ValueError as e:
+        sys.exit(f"--generate: {e}")
+    gens = keep_runnable(gens)
     if not gens:
         sys.exit("No runnable generations")
     adapter.load([c for g in gens for c in g.sizing_cases()])

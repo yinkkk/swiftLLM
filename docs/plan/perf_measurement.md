@@ -10,7 +10,7 @@
 - **扫参**（默认）：在一组 batch 和长度上单独测 prefill 和 decode，看规模变化时的趋势（第 1–3 节）。
 - **整次生成**（`--generate`）：真跑一次 prefill，接着连续 decode T 步，看一次完整推理（第 4 节）。
 
-脚本是 `bench/perf.py`。核心流程不随模型变化，每类模型写一个适配器（`Adapter` 子类，注册进 `ADAPTERS`）。
+脚本是 `bench/perf.py`。核心流程不随模型变化，每个模型家族在 `adapter/<家族>/` 下写一个适配器（`Adapter` 子类，注册进 `adapter/__init__.py` 的 `ADAPTERS`）。
 
 ---
 

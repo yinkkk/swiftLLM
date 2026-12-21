@@ -147,7 +147,9 @@ docs/plan/                  开发计划、模型和 kernel 清单
 docs/viz/                   可视化页面（HTML，浏览器直接打开）；model_arch.html 是模型架构对照，适配新模型时同步更新
 docs/design/NNN-*.md        设计笔记（阶段二按需写，用户写）
 experiments/YYYY-MM-DD-*.md 实验卡（引用 bench/results/ 里的数据）
-bench/perf.py               性能测量脚本（核心 + 每类模型一个适配器）
+adapter/                    模型适配层：cases.py（Case / GenCase 负载定义）、base.py（Adapter 接口）、
+                            <家族>/（每个模型家族一个文件夹）、stats.py、env.py；bench 和测试脚本共用
+bench/perf.py               性能测量脚本（只含测量流程和结果输出，模型相关的部分在 adapter/）
 bench/results/              测量结果：.md 表 + .csv 原始样本
 bench/nsys/                 .nsys-rep（不进 git）
 journal/YYYY-MM-DD.md       每次会话的记录

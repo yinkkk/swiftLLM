@@ -149,6 +149,8 @@ docs/design/NNN-*.md        设计笔记（阶段二按需写，用户写）
 experiments/YYYY-MM-DD-*.md 实验卡（引用 bench/results/ 里的数据）
 runspec/args/               推理参数的唯一来源：workload.py（Case / GenCase / 预设）、runtime.py（dtype、KV dtype、block）、
                             engine.py（由参数生成 swiftllm.EngineConfig）
+runspec/hardware/           GPU 纸面参数（gpus.py，必须注明出处）、本机实测上限（measured/，measure.py 生成）、roofline
+docs/hardware/              各 GPU 的背景知识笔记
 adapter/                    模型适配层：base.py（Adapter 接口）、<家族>/（每个模型家族一个文件夹）、stats.py、profiling.py、runinfo.py；
                             bench 和测试脚本共用
 bench/perf.py               性能测量脚本（只含测量流程和结果输出，模型相关的部分在 adapter/）

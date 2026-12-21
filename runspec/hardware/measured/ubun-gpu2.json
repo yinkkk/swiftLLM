@@ -1,0 +1,29 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "physical_gpu": "2",
+  "date": "2026-12-21T15:05:37",
+  "torch": "2.11.0+cu128",
+  "tflops": {
+    "tensor_fp16_fp32acc": 132.8
+  },
+  "mem_bw_gbps": 908.3,
+  "detail": {
+    "gemm_tflops_by_n": {
+      "4096": 132.8,
+      "8192": 122.9
+    },
+    "copy_bytes": 1073741824,
+    "sm_mhz": [
+      "210",
+      "2190"
+    ],
+    "temp_c": [
+      "32",
+      "40"
+    ]
+  },
+  "vs_datasheet": {
+    "tensor_fp16_fp32acc": 0.804,
+    "mem_bw": 0.901
+  }
+}

@@ -40,10 +40,10 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)   # `python bench/perf.py` only puts bench/ on sys.path
 
 from adapter import Adapter, adapter_class
-from adapter.cases import Case, GenCase, GEN_PRESETS, sweep_cases, parse_gen_spec
-from adapter.env import git_commit, physical_gpu, query_gpu
+from adapter.runinfo import git_commit, physical_gpu, query_gpu
 from adapter.profiling import gemm_rows, kernel_rows, start_profiler
 from adapter.stats import pick_representative, timed
+from runspec.args import GEN_PRESETS, Case, GenCase, RuntimeArgs, parse_gen_spec, sweep_cases
 
 
 # ============================================================================
@@ -391,7 +391,7 @@ def main():
         cls = adapter_class(args.model_path, args.model_type)
     except KeyError as e:
         sys.exit(e.args[0])
-    adapter = cls(args.model_path, args.gpu_mem)
+    adapter = cls(args.model_path, RuntimeArgs(gpu_mem=args.gpu_mem))
 
     if args.generate is not None:
         main_generate(adapter, args)

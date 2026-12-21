@@ -3,14 +3,13 @@
 import torch
 
 from adapter.base import Adapter
-from adapter.cases import Case, GenCase
+from runspec.args import Case, GenCase, RuntimeArgs
+from runspec.args.engine import engine_config
 
 
 class LlamaAdapter(Adapter):
-    BLOCK_SIZE = 16
-
-    def __init__(self, model_path: str, gpu_mem: float = 0.5):
-        super().__init__(model_path, gpu_mem)
+    def __init__(self, model_path: str, rt: RuntimeArgs):
+        super().__init__(model_path, rt)
         from swiftllm.model_config import LlamaModelConfig
         self.model_config = LlamaModelConfig.load_from_model_path(model_path)
         self.model = None
@@ -18,13 +17,14 @@ class LlamaAdapter(Adapter):
 
     def describe(self) -> dict:
         return {
-            "dtype": "fp16",
-            "block_size": self.BLOCK_SIZE,
+            "dtype": self.rt.dtype,
+            "kv_dtype": self.rt.kv_dtype,
+            "block_size": self.rt.block_size,
             "num_gpu_blocks": self.num_blocks,
         }
 
     def _blocks_needed(self, case: Case) -> int:
-        return case.batch * ((case.length + self.BLOCK_SIZE - 1) // self.BLOCK_SIZE)
+        return case.batch * self.rt.blocks_for(case.length)
 
     def check(self, case: Case) -> str | None:
         max_pos = self.model_config.max_position_embeddings
@@ -36,23 +36,7 @@ class LlamaAdapter(Adapter):
 
     def load(self, cases: list[Case]):
         import swiftllm
-        max_len = max(c.length for c in cases)
-        max_batch = max(c.batch for c in cases)
-        engine_config = swiftllm.EngineConfig(
-            model_path = self.model_path,
-            use_dummy = False,
-
-            block_size = self.BLOCK_SIZE,
-            gpu_mem_utilization = self.gpu_mem,
-            num_cpu_blocks = 0,
-            max_seqs_in_block_table = max_batch,
-            max_blocks_per_seq = (max_len + self.BLOCK_SIZE - 1) // self.BLOCK_SIZE,
-
-            # profile_num_blocks() forges a prefill batch of this size to measure peak memory
-            max_batch_size = max_batch,
-            max_tokens_in_batch = max(c.num_tokens for c in cases),
-        )
-        self.model = swiftllm.LlamaModel(engine_config)
+        self.model = swiftllm.LlamaModel(engine_config(self.rt, self.model_path, cases))
         self.model.load_weights()
         self.num_blocks = self.model.profile_num_blocks()
         self.model.init_kvcache_and_swap(self.num_blocks)
@@ -93,5 +77,3 @@ class LlamaAdapter(Adapter):
     def gen_cleanup(self, g: GenCase):
         self.model.free_seqs_resources(self.seq_ids)
 
-
-# model_type in config.json -> adapter

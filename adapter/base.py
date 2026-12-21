@@ -1,6 +1,6 @@
 """Adapter interface: one subclass per model family, registered in adapter/__init__.py"""
 
-from adapter.cases import Case, GenCase
+from runspec.args import Case, GenCase, RuntimeArgs
 
 
 class Adapter:
@@ -9,7 +9,7 @@ class Adapter:
     (bench/perf.py and others). The scripts only call these methods.
 
     Call order:
-        __init__(model_path, gpu_mem)  read the model config only, no GPU memory yet
+        __init__(model_path, rt)       read the model config only, no GPU memory yet
         check(case)                    filter by static limits (e.g. max position)
         load(cases)                    load weights and allocate KV cache for the runnable cases
         check(case)                    filter again by runtime limits (e.g. number of KV blocks)
@@ -19,9 +19,9 @@ class Adapter:
     In generate mode, load() and check() receive GenCase.sizing_cases().
     """
 
-    def __init__(self, model_path: str, gpu_mem: float = 0.5):
+    def __init__(self, model_path: str, rt: RuntimeArgs):
         self.model_path = model_path
-        self.gpu_mem = gpu_mem      # gpu_mem_utilization
+        self.rt = rt
 
     def describe(self) -> dict:
         """Extra info for result headers, e.g. dtype"""
@@ -57,3 +57,4 @@ class Adapter:
     def gen_cleanup(self, g: GenCase):
         """Release the sequences of the generation (not timed)"""
         raise NotImplementedError
+

@@ -1,5 +1,5 @@
 """
-Workload definitions shared by bench and test scripts.
+Workload: what is run (batch, prompt / context length, decode steps).
 
 - Case: one isolated forward, either a prefill or a decode step.
 - GenCase: one real generation, a prefill followed by T decode steps.

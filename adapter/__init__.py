@@ -1,11 +1,13 @@
 """
 Per-model-family glue between swiftLLM and the scripts that drive it.
 
-    adapter/cases.py        Case / GenCase workload definitions
     adapter/base.py         Adapter interface
     adapter/<family>/       one folder per model family
     adapter/stats.py        timing and representative-sample selection
-    adapter/env.py          GPU / git info for result headers
+    adapter/profiling.py    per-kernel GPU time from torch.profiler
+    adapter/runinfo.py      GPU / git info for result headers
+
+Workload and runtime arguments live in runspec/args.
 
 To add a model family: create adapter/<family>/, subclass Adapter, and register it in ADAPTERS.
 """

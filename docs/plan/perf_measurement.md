@@ -1,0 +1,107 @@
+# 性能测量方案
+
+目标：对一个已经适配的模型，在单卡上测出 prefill 和 decode 的耗时。数据必须在 warmup 之后采集，能代表硬件稳定运行时的水平。
+
+分两步：
+1. **PyTorch 计时**：每个配置重复测很多次，剔除极端值后，从剩下的样本中**挑一次真实测量**作为代表样例。
+2. **nsys**：只看这次代表样例的时间线和 kernel 分布。
+
+脚本是 `bench/perf.py`。核心流程不随模型变化，每类模型写一个适配器（`Adapter` 子类，注册进 `ADAPTERS`）。
+
+---
+
+## 1. 参数
+
+所有参数都通过命令行传入，下表只是默认值，换模型、换负载时按需调整。
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--prefill-bs` | `1` | prefill 的 batch |
+| `--prefill-lens` | `128,512,1024,2048` | prompt 长度；超过 `max_position_embeddings` 的值自动跳过 |
+| `--decode-ctx` | `512,2048` | decode 时每条序列已有的上下文长度 |
+| `--decode-bs` | `1,4,16,64,128` | decode 的 batch；超过 `max_seqs_in_block_table` 或 KV block 不够时自动跳过 |
+| `--warmup` | `5` | 每个配置的 warmup 次数 |
+| `--iters` | `30` | 每个配置的测量次数 |
+| `--gpu-mem` | `0.5` | `gpu_mem_utilization`，不占满整张卡 |
+
+- 直接调用 `model.forward`（数据面），不经过 `Engine`，以免把调度和分词的开销算进来。
+- Decode 不需要先跑一遍真实的 prefill：直接把 `decoding_seq_lens` 设成目标长度。KV 里是垃圾数据，但读写量和真实情况一样。每个配置测完后调用 `free_seqs_resources`。
+- 运行时：用 `CUDA_VISIBLE_DEVICES=2`，跑之前确认这张卡空闲。Python 用 `/data/yqj/envs/engine/bin/python`。dtype 是 fp16（swiftLLM 当前写死）。
+
+## 2. 计时与选样例
+
+每个配置按同一套流程：
+
+```
+warmup N 次          # 让 Triton 编译、cuBLAS 选算法、GPU 升频都完成
+重复 M 次：
+    synchronize → t0 → model.forward(...) → synchronize → t1
+    记录 (t1 - t0)
+```
+
+每个配置开始和结束时，各用 `nvidia-smi --query-gpu=clocks.sm,temperature.gpu` 记一次 SM 频率和温度。engine 环境里没有 `pynvml`，没法在每次测量之间低开销地读频率；要装的话属于新增依赖，需要先决定。
+
+**选代表样例**：
+
+1. **剔除极端值**：按 IQR 规则，`[Q1 − 1.5·IQR, Q3 + 1.5·IQR]` 之外的样本都去掉。
+2. **找中心**：取剩余样本的**中位数**。
+   - 不用众数：耗时是连续值，算众数得先分箱，箱宽怎么定都带主观性。
+   - 不用平均值：decode 的耗时分布通常右偏，剔除极端值之后，平均值仍然会被尾部拉高。
+3. **选样例**：在剩余样本中，挑耗时离中位数最近的**那一次真实测量**（几次一样近时取靠前的一次），报告它的序号和耗时。
+
+**结果表**：每个配置一行。
+
+```
+| 配置 | 样例 # | 耗时 ms | tokens/s | 保留/总数 | 保留范围 ms | SM MHz 起/止 |
+| prefill_bs1_L512 | 17 | ... | ... | 28/30 | ...–... | ... |
+| decode_bs16_ctx512 | 9 | ... | ... | 29/30 | ...–... | ... |
+```
+
+「保留范围」是剔除极端值后剩余样本的最小值到最大值，用来判断这个样例有没有代表性：范围很宽说明这一组本身就不稳，要重测。
+
+## 3. nsys
+
+只录 warmup 之后的部分：程序里先 warmup，再调用 `torch.cuda.profiler.start()`。每一次测量都套一个 NVTX 范围，名字就是配置名，这样同一配置的第 k 次测量，就是这个名字的第 k 个 NVTX 范围。
+
+```python
+# warmup ...
+torch.cuda.profiler.start()
+for cfg in configs:
+    for i in range(M):
+        torch.cuda.nvtx.range_push(cfg.name)     # 如 "decode_bs16_ctx512"
+        model.forward(...)
+        torch.cuda.nvtx.range_pop()
+torch.cuda.profiler.stop()
+# 用同一套规则（第 2 节）在这次运行里选出代表样例，打印它的序号 k
+```
+
+```bash
+nsys profile -t cuda,nvtx -c cudaProfilerApi --capture-range-end=stop \
+    -o bench/nsys/<名字> <python> bench/perf.py --nsys ...
+
+# 只看代表样例（第 k 次，从 0 开始数）：
+nsys stats --report cuda_gpu_kern_sum,nvtx_gpu_proj_sum \
+    --filter-nvtx decode_bs16_ctx512/<k> bench/nsys/<名字>.nsys-rep
+```
+
+| 看什么 | 用途 |
+|---|---|
+| `cuda_gpu_kern_sum` | 这一次测量里各个 kernel 的耗时占比。把 Total Time 一列加起来，就是 GPU 真正在算的时间；它和墙钟时间的差值，大致就是 GPU 空等的时间（CPU 准备输入、kernel launch 开销） |
+| `nvtx_gpu_proj_sum` | 这一次测量里，从第一个 GPU 操作开始到最后一个结束的时间跨度。kernel 之间的空隙也算在里面，所以它不等于 GPU 的忙碌时间 |
+| GUI 时间线 | 跳到第 k 个范围，看 kernel 之间有没有空隙；decode 的 attention 跑在另一条 stream 上（`decoding_piggyback_stream`） |
+
+nsys 运行时会有额外的跟踪开销，所以第 2 节的计时表以不开 nsys 的那次运行为准，nsys 只用来拆解时间花在哪里。
+
+## 4. 文件放哪里
+
+```
+bench/perf.py                              测量脚本
+bench/results/YYYY-MM-DD-<模型>.md          结果表，加上 commit、GPU、频率和完整命令
+bench/results/YYYY-MM-DD-<模型>.csv         所有原始样本，方便以后复查剔除和选样例的过程
+bench/nsys/                                 .nsys-rep 文件，不进 git
+```
+
+## 5. 不做的事
+
+- 不锁频（`nvidia-smi -lgc` 需要 root，而且会影响机器上的其他人）。只记录频率；如果一个配置开始和结束时的 SM 频率差别明显，说明测量期间降过频，这一组要重测。
+- 不对整个程序跑 ncu。只有 nsys 找到热点 kernel 之后，再按 kernel 名过滤，单独测几次 launch。

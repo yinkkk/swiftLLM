@@ -129,6 +129,19 @@ NVTX 范围有三层名字，结果 `.md` 里会写好对应的命令：
 | `<名字>_prefill/0` | prefill |
 | `<名字>_decode/<k>` | 第 k 步 decode，k 从 0 数，共 T 步 |
 
+**按 kernel 拆分（`--torch-prof`）**：计时跑完之后，再用 `torch.profiler` 单独跑一次完整生成，在结果 `.md` 末尾追加每个 kernel 的耗时表，完整的 kernel 名字放在 `-kernels.csv` 里。
+
+```bash
+CUDA_VISIBLE_DEVICES=2 <python> bench/perf.py --model-path <模型> --generate --torch-prof prefill decode
+```
+
+- `prefill`：整次 prefill 里每个 kernel 的耗时。
+- `decode`：T 步加起来，再平均到每一步。
+- 每张表都附一行「kernel 合计 vs 计时表里这一阶段的墙钟时间」，两者的差大致就是 GPU 空等的时间。
+- 另附一张 GEMM 按形状拆开的表，来自 `aten::mm`，输入是 [tokens, in] x [in, out]。从形状就能认出是哪个投影。
+- profiler 下墙钟时间会变长，但每个 kernel 的时长基本不受影响。墙钟时间仍以计时表为准。
+- 不能和 `--nsys` 同时开，两者都用 CUPTI。
+
 nsys 下每一步的耗时会明显变长（TinyLlama 上 decode 从约 14 ms 涨到约 27 ms），因为每次 kernel launch 都要被跟踪。所以耗时以不开 nsys 的那次为准，nsys 只看时间花在哪里。
 
 ## 5. 文件放哪里

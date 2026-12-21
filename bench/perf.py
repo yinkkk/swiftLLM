@@ -42,6 +42,7 @@ sys.path.insert(0, REPO_ROOT)   # `python bench/perf.py` only puts bench/ on sys
 from adapter import Adapter, adapter_class
 from adapter.cases import Case, GenCase, GEN_PRESETS, sweep_cases, parse_gen_spec
 from adapter.env import git_commit, physical_gpu, query_gpu
+from adapter.profiling import gemm_rows, kernel_rows, start_profiler
 from adapter.stats import pick_representative, timed
 
 
@@ -128,6 +129,27 @@ def measure_gen(adapter: Adapter, g: GenCase, args) -> dict:
         "clock": (clk0, clk1),
         "temp": (temp0, temp1),
     }
+
+
+def profile_generation(adapter: Adapter, g: GenCase, phases: list[str]) -> dict:
+    """
+    One extra generation with torch.profiler on the chosen phases.
+    prefill: the whole prefill step; decode: all gen_len steps, averaged per step.
+    Return {phase: {"kernels": rows, "gemm": rows}}.
+    """
+    adapter.gen_prepare(g)
+    out, prof = {}, None
+    for i in range(g.gen_len + 1):
+        if (i == 0 and "prefill" in phases) or (i == 1 and "decode" in phases):
+            prof = start_profiler()
+        timed(lambda: adapter.gen_step(g, i))   # synchronize, so every kernel of the step is captured
+        if prof is not None and i in (0, g.gen_len):
+            prof.stop()
+            phase, steps = ("prefill", 1) if i == 0 else ("decode", g.gen_len)
+            out[phase] = {"kernels": kernel_rows(prof, steps), "gemm": gemm_rows(prof, steps)}
+            prof = None
+    adapter.gen_cleanup(g)
+    return out
 
 
 # ============================================================================
@@ -259,12 +281,59 @@ def write_gen_results(results: list[dict], skipped: list[tuple[GenCase, str]], a
             ]
         lines += ["```", ""]
 
+    for r in results:
+        if r.get("prof"):
+            lines += kernel_tables(r)
+    if any(r.get("prof") for r in results):
+        with open(stem + "-kernels.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["gen", "phase", "table", "#", "name", "calls", "us"])
+            for r in results:
+                for phase, t in r.get("prof", {}).items():
+                    for table in ("kernels", "gemm"):
+                        for k, row in enumerate(t[table]):
+                            w.writerow([r["gen"].name, phase, table, k, row["name"], f"{row['calls']:g}", f"{row['us']:.3f}"])
+
     if skipped:
         lines += ["## 跳过", ""] + [f"- {g.name}：{why}" for g, why in skipped] + [""]
 
     with open(stem + ".md", "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     return stem
+
+
+def kernel_tables(r: dict) -> list[str]:
+    """Markdown tables for the torch.profiler run of one GenCase"""
+    g, run = r["gen"], r["runs"][r["rep"]]
+    lines = []
+    for phase, t in r["prof"].items():
+        if phase == "prefill":
+            title, wall_ms = "prefill（整次）", run[0]
+        else:
+            title, wall_ms = f"decode（{g.gen_len} 步平均到每步，每步 batch 内每条序列生成 1 个 token）", statistics.mean(run[1:])
+        busy_us = max(sum(row["us"] for row in t["kernels"]), 1e-9)
+        lines += [
+            f"## Kernel 拆分：{g.name} {title}",
+            "",
+            f"torch.profiler 单独跑一次完整生成采集。kernel 合计 {busy_us / 1e3:.3f} ms，"
+            f"计时表代表样例里这一阶段的墙钟 {wall_ms:.3f} ms{'（decode 取各步平均）' if phase == 'decode' else ''}，"
+            f"GPU 忙碌占 {busy_us / 1e3 / wall_ms:.0%}。",
+            "",
+            "名字过长的截断显示，完整名字按 # 在 `-kernels.csv` 里查。次数是平均到每步的调用次数，所以可能不是整数。",
+            "",
+            "| # | kernel | 次数 | 耗时 µs | 占 kernel 合计 |",
+            "|---|---|---|---|---|",
+        ]
+        for k, row in enumerate(t["kernels"]):
+            name = row["name"].replace("|", "\\|")
+            name = name if len(name) <= 90 else name[:87] + "..."
+            lines.append(f"| {k} | `{name}` | {row['calls']:g} | {row['us']:.1f} | {row['us'] / busy_us:.1%} |")
+        lines += ["", "GEMM 按形状（`aten::mm`，输入 [tokens, in] x [in, out]）：", "",
+                  "| 形状 | 次数 | 耗时 µs | 占 kernel 合计 |", "|---|---|---|---|"]
+        for row in t["gemm"]:
+            lines.append(f"| {row['name']} | {row['calls']:g} | {row['us']:.1f} | {row['us'] / busy_us:.1%} |")
+        lines.append("")
+    return lines
 
 
 # ============================================================================
@@ -292,6 +361,9 @@ def parse_args():
                         f"or a preset {list(GEN_PRESETS)}; bare --generate runs 'base' {GEN_PRESETS['base']}")
     p.add_argument("--gpu-mem", type=float, default=0.5, help="gpu_mem_utilization")
 
+    p.add_argument("--torch-prof", nargs="+", choices=["prefill", "decode"], default=None,
+                   help="with --generate: after timing, run one more generation under torch.profiler "
+                        "and add per-kernel tables for the chosen phases")
     p.add_argument("--nsys", action="store_true", help="add NVTX ranges and cudaProfilerStart/Stop; run under nsys -c cudaProfilerApi")
     p.add_argument("--out-dir", default=os.path.join(REPO_ROOT, "bench", "results"))
     args = p.parse_args()
@@ -303,6 +375,10 @@ def parse_args():
         args.warmup = 2 if gen else 5
     if args.iters is None:
         args.iters = 10 if gen else 30
+    if args.torch_prof and not gen:
+        p.error("--torch-prof needs --generate")
+    if args.torch_prof and args.nsys:
+        p.error("--torch-prof and --nsys both use CUPTI; run them separately")
     if args.iters < 4 and not (gen and args.nsys):
         p.error("--iters must be >= 4 to compute quartiles")
     return args
@@ -408,10 +484,18 @@ def main_generate(adapter: Adapter, args):
     if args.nsys:
         torch.cuda.profiler.stop()
 
+    # After all timing, so the profiler never overlaps the timed runs
+    if args.torch_prof:
+        for r in results:
+            r["prof"] = profile_generation(adapter, r["gen"], args.torch_prof)
+            for phase, t in r["prof"].items():
+                print(f"{r['gen'].name:24s} torch.profiler {phase}: {len(t['kernels'])} kernels, "
+                      f"{sum(x['us'] for x in t['kernels']) / 1e3:.3f} ms GPU busy" + (" per step" if phase == "decode" else ""))
+
     for g, why in skipped:
         print(f"{g.name:24s} skipped: {why}")
     stem = write_gen_results(results, skipped, adapter, args)
-    print(f"Results: {stem}.md, {stem}.csv")
+    print(f"Results: {stem}.md, {stem}.csv" + (f", {stem}-kernels.csv" if args.torch_prof else ""))
 
 
 if __name__ == "__main__":

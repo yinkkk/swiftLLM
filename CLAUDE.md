@@ -77,7 +77,7 @@ AI 负责实现，并主动帮用户把问题想深；做什么、按什么顺�
 
 ## 分区
 
-- 阶段一不划红区。AI 写的代码照常加 `Assisted-by: Claude` trailer。
+- 阶段一不划红区。
 - 阶段二由用户把红区路径写进 `.claude/owned-paths`，到时再装 hook。红区里 AI 只提问、给提示、review、写测试，不写实现，也不以"示例代码"的名义变相给出完整实现。
 - 无论哪个阶段，以下内容都由用户写：设计笔记和 ADR 的正文，journal 里"学到了什么""哪里还虚"两栏，实验卡里的预测。
 
@@ -132,7 +132,7 @@ AI 负责实现，并主动帮用户把问题想深；做什么、按什么顺�
 - 测试用 pytest，在服务器上跑。每个新 kernel 都要有 torch 参考实现做正确性对照；容差按 dtype 写死，并用注释写明依据。
 - 模型级正确性的标准答案是 transformers 5.27（engine 环境里就有）。
 - 性能测量按 `docs/plan/perf_measurement.md`：warmup 之后再测，计时前后各 `torch.cuda.synchronize()` 一次，剔除极端值后报告一次代表样例。计时脚本是 `bench/perf.py`，剖析脚本是 `bench/prof.py`（先计时一轮，再用 nsys 或 torch.profiler 拆解），原始结果放 `bench/results/`；用户要求记录某个版本时，把默认参数下的结果追加进 `bench/bench_log.md`；实验卡放 `experiments/`，引用 `bench/results/` 里的结果。
-- 提交：一个提交只做一件事。以 AI 生成为主的提交加 trailer `Assisted-by: Claude`。
+- 提交：一个提交只做一件事。
 
 ## 会话协议
 

@@ -9,6 +9,7 @@ GPU specs and the roofline model.
 Background notes on each GPU go in docs/hardware/.
 """
 
+import dataclasses
 import json
 import os
 import socket
@@ -29,3 +30,20 @@ def load_measured(physical_gpu: str, host: str | None = None) -> dict | None:
         return None
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def hardware_info(device_name: str, physical_gpu: str) -> dict:
+    """
+    Datasheet spec of this GPU model plus the ceilings measured on this card
+    ("measured" is None if measure.py has not been run on it).
+    KeyError if the model has no datasheet entry.
+    """
+    spec = GPUS.get(device_name)
+    if spec is None:
+        raise KeyError(f"No datasheet entry for '{device_name}' in runspec/hardware/gpus.py")
+    measured = load_measured(physical_gpu)
+    return {
+        "spec": dataclasses.asdict(spec),
+        "measured": measured,
+        "ceilings": ceilings(spec, measured),
+    }

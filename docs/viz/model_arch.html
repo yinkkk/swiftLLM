@@ -8,7 +8,7 @@
     - 右侧详情：DETAILS 里对应模型、对应模块的条目（kernels 一栏对应 docs/plan/adapter_list.md 的 K/M 编号）
     - 底部对照表：ROWS / MODELS
     - 性能区：读 bench/baseline/<perf>.json 和 bench/results/<perf>.latest.json（MODELS 里的 perf 字段是文件名），
-      由 bench/perf.py --generate --torch-prof prefill decode [--save-baseline] 生成。
+      由 bench/prof.py --torch [--save-baseline] 生成。
       fetch 读本地文件需要起服务：在仓库根目录 python -m http.server 8000 --bind 127.0.0.1，
       再打开 http://localhost:8000/docs/viz/model_arch.html；直接双击打开时只显示架构部分。
   通用画图函数：overview()（左侧结构图）、flow()（数据流）、dimbar()（维度条）、qwen35Strip() / gemmaStrip()（层排布）、masks()。
@@ -834,7 +834,7 @@ function renderPerf(){
   }
   const B = P.baseline, L = P.latest;
   if (!B && !L){
-    el.innerHTML = h + `<div class="empty">还没有数据。在服务器上运行：<br><code>CUDA_VISIBLE_DEVICES=2 /data/yqj/envs/engine/bin/python bench/perf.py --model-path models/${esc(m.perf)} --generate --torch-prof prefill decode --save-baseline</code></div>`;
+    el.innerHTML = h + `<div class="empty">还没有数据。在服务器上运行：<br><code>CUDA_VISIBLE_DEVICES=2 /data/yqj/envs/engine/bin/python bench/prof.py --model-path models/${esc(m.perf)} --torch --save-baseline</code></div>`;
     return;
   }
   const ph = pstate.phase;

@@ -131,7 +131,7 @@ AI 负责实现，并主动帮用户把问题想深；做什么、按什么顺�
 
 - 测试用 pytest，在服务器上跑。每个新 kernel 都要有 torch 参考实现做正确性对照；容差按 dtype 写死，并用注释写明依据。
 - 模型级正确性的标准答案是 transformers 5.27（engine 环境里就有）。
-- 性能测量按 `docs/plan/perf_measurement.md`：warmup 之后再测，计时前后各 `torch.cuda.synchronize()` 一次，剔除极端值后报告一次代表样例。脚本是 `bench/perf.py`，原始结果放 `bench/results/`；实验卡放 `experiments/`，引用 `bench/results/` 里的结果。
+- 性能测量按 `docs/plan/perf_measurement.md`：warmup 之后再测，计时前后各 `torch.cuda.synchronize()` 一次，剔除极端值后报告一次代表样例。计时脚本是 `bench/perf.py`，剖析脚本是 `bench/prof.py`（先计时一轮，再用 nsys 或 torch.profiler 拆解），原始结果放 `bench/results/`；用户要求记录某个版本时，把默认参数下的结果追加进 `bench/bench_log.md`；实验卡放 `experiments/`，引用 `bench/results/` 里的结果。
 - 提交：一个提交只做一件事。以 AI 生成为主的提交加 trailer `Assisted-by: Claude`。
 
 ## 会话协议
@@ -149,12 +149,15 @@ docs/viz/                   可视化页面；model_arch.html 是模型架构对
 docs/design/NNN-*.md        设计笔记（阶段二按需写，用户写）
 experiments/YYYY-MM-DD-*.md 实验卡（引用 bench/results/ 里的数据）
 runspec/args/               推理参数的唯一来源：workload.py（Case / GenCase / 预设）、runtime.py（dtype、KV dtype、block）、
-                            engine.py（由参数生成 swiftllm.EngineConfig）
-runspec/hardware/           GPU 纸面参数（gpus.py，必须注明出处）、本机实测上限（measured/，measure.py 生成）、roofline
+                            engine.py（由参数生成 swiftllm.EngineConfig）、cli.py（这些参数的命令行定义）
+runspec/hardware/           GPU 纸面参数（gpus.py，必须注明出处）、本机实测上限（measured/，measure.py 生成）、roofline、hardware_info()
 docs/hardware/              各 GPU 的背景知识笔记
 adapter/                    模型适配层：base.py（Adapter 接口）、ops.py（逻辑算子）、attribution.py（kernel 按发射顺序对到算子）、
                             <家族>/（每个模型家族一个文件夹：adapter.py、cost.py 理论 FLOPs / 字节）、stats.py、profiling.py、runinfo.py
-bench/perf.py               性能测量脚本（只含测量流程和结果输出，模型相关的部分在 adapter/）
+bench/perf.py               计时脚本（不挂 profiler；模型相关的部分在 adapter/）
+bench/prof.py               剖析脚本：先按 perf.py --generate 计时，再跑一次 nsys 或 torch.profiler；--torch 写 JSON
+bench/run.py, report.py     两个脚本共用的跑法、结果输出
+bench/bench_log.md          各优化版本在默认参数（base）下的 TTFT / prefill / decode 记录，用户要求时追加
 bench/baseline/<模型>.json  模型刚跑通时的 baseline（进 git，写入后不再改）
 bench/results/              测量结果：.md 表 + .csv 原始样本 + <模型>.latest.json（不进 git）
 bench/nsys/                 .nsys-rep（不进 git）

@@ -171,3 +171,5 @@ cython_debug/
 # benchmark outputs
 bench/results/
 bench/nsys/
+# megakernel eager reference (tokens + logits, ~16 MB each)
+megakernel/tests/ref/
